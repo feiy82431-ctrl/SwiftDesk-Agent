@@ -379,6 +379,13 @@ def check_desktop_input_safe(
             probe=st,
         )
 
+    if require_foreground and st.get("fg_class") in ("#32770", "Credential Dialog Xaml Host", "TaskDialog"):
+        with _guard_stats_lock:
+            _guard_stats["uncertain_focus_blocks"] += 1
+        return DesktopGuardDecision(
+            allowed=False, code="MODAL_BLOCKED",
+            reason="检测到系统对话框，已停止输入，请人工核实。", probe=st)
+
     if require_foreground and (not fg_int or not fg_visible or fg_cloaked != 0 or not fg_proc):
         with _guard_stats_lock:
             _guard_stats["uncertain_focus_blocks"] += 1

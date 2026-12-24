@@ -9,6 +9,7 @@ from typing import Any, Callable
 from src.skills.verified_io import (expression_value, matches_document, matches_result,
                                     publish_new_text, sandbox_text)
 import yaml
+from src.skills.experience import revision
 
 from src.common.dpi import enable_per_monitor_dpi_aware_v2
 from src.common.paths import SKILLS_L0_DIR
@@ -103,6 +104,7 @@ class SkillExecutionResult:
     exec_ms: float = 0.0
     step_logs: list[dict[str, Any]] = field(default_factory=list)
     committed_side_effects: list[dict[str, Any]] = field(default_factory=list)
+    skill_revision: str = ""
     attempted_effects: list[dict[str, Any]] = field(default_factory=list)
     side_effect_replays: int = 0
     uwp_relaunch_retries: int = 0
@@ -139,14 +141,47 @@ def _wait_for_focus(hwnd, stopped, timeout_s=1.5):
     return False
 
 
+def _snapshot_keypad(win):
+    """One read-only UIA call scoped to the bound Calculator. Never cache across steps."""
+    import comtypes.client
+    from comtypes.gen import UIAutomationClient as uia
+    import uiautomation as auto
+
+    client = comtypes.client.CreateObject(uia.CUIAutomation, interface=uia.IUIAutomation)
+    request = client.CreateCacheRequest()
+    request.AddProperty(uia.UIA_AutomationIdPropertyId)
+    predicate = client.CreatePropertyCondition(uia.UIA_ControlTypePropertyId, uia.UIA_ButtonControlTypeId)
+    items = win.Element.FindAllBuildCache(uia.TreeScope_Descendants, predicate, request)
+    result = {}
+    for index in range(items.Length):
+        element = items.GetElement(index)
+        key = element.CachedAutomationId
+        if key in CALC_CHAR_TO_AUTOMATION_ID.values() or key == "clearButton":
+            if key in result:
+                raise RuntimeError("ambiguous_keypad")
+            result[key] = auto.Control(element=element)
+    return result
+
+
 def _collect_calc_buttons(win) -> dict[str, Any]:
     """Shallow BFS (depth<=4) for Calculator keypad groups (~95ms total vs 7000ms DFS!)."""
+    if is_kill_switch_active():
+        return {}
+    try:
+        snapshot = _snapshot_keypad(win)
+        if {"clearButton", "num0Button", "equalButton"} <= snapshot.keys():
+            return snapshot
+    except RuntimeError:
+        raise
+    except Exception:
+        pass  # A provider without cache support can still serve the bounded tree walk.
     target_groups = {"NumberPad", "StandardOperators", "DisplayControls"}
     found: dict[str, Any] = {}
     deadline = time.perf_counter() + 3.0
     while time.perf_counter() < deadline:
         if is_kill_switch_active():
             return found
+        found.clear()
         groups_hit = 0
         q: list[tuple[Any, int]] = [(win, 0)]
         while q:
@@ -170,7 +205,8 @@ def _collect_calc_buttons(win) -> dict[str, Any]:
                 continue
         if groups_hit >= 2 and "num0Button" in found and "equalButton" in found:
             return found
-        time.sleep(0.05)
+        if wait_kill_switch_ms(35):
+            return {}
     return found
 
 
@@ -300,7 +336,8 @@ def _find_uia_control(win, anchor: dict[str, Any], timeout_s: float = 2.0):
             pass
         if time.perf_counter() >= deadline:
             return None
-        time.sleep(0.03)
+        if wait_kill_switch_ms(24):
+            return None
 
 
 def _ensure_control_focused(win, ctrl, hwnd: int | None = None) -> tuple[bool, str]:
@@ -375,12 +412,14 @@ class L0SkillEngine:
             return 0
         for p in sorted(self.skills_dir.glob("*.yaml")):
             try:
-                data = yaml.safe_load(p.read_text(encoding="utf-8-sig"))
+                source = p.read_bytes()
+                data = yaml.safe_load(source.decode("utf-8-sig"))
                 if not isinstance(data, dict) or not data.get("id") or not data.get("steps"):
                     continue
                 if any(item["id"] == data["id"] for item in skills):
                     raise ValueError(f"技能标识重复 {data['id']}")
                 data["_file_path"] = str(p)
+                data["_revision"] = revision(str(data["id"]), source)
                 data.setdefault("enabled", True)
                 pats = [re.compile(pat, re.IGNORECASE) for pat in data["match"]["patterns"]]
             except (OSError, KeyError, TypeError, yaml.YAMLError, re.error):
@@ -406,6 +445,7 @@ class L0SkillEngine:
                         anchors.append(str(tok))
             out.append({
                 "id": s["id"],
+                "revision": s["_revision"],
                 "name": s.get("name", s["id"]),
                 "description": s.get("description", ""),
                 "enabled": enabled,
@@ -453,6 +493,9 @@ class L0SkillEngine:
 
     def execute_prompt(self, prompt: str) -> SkillExecutionResult:
         t_overall = time.perf_counter()
+        if "办公沙盒" in prompt:
+            from src.skills.office import execute
+            return execute(prompt, self)
         m = self.match(prompt)
         if not m:
             return SkillExecutionResult(matched=False, skill_id=None, success=False)
@@ -478,9 +521,17 @@ class L0SkillEngine:
             if not hwnd or not check_desktop_input_safe(expected_hwnd=hwnd, require_foreground=True).allowed:
                 raise RuntimeError("UNCERTAIN_FOCUS_BLOCKED")
 
-        def invoke_once(control):
+        def invoke_once(control, anchor=None):
             from src.safety.kill_switch import check_before_business_uia_mutation, record_business_uia_mutation
-            pattern = control.GetPattern(auto.PatternId.InvokePattern)
+            try:
+                pattern = control.GetPattern(auto.PatternId.InvokePattern)
+            except Exception:
+                pattern = None
+            if not pattern and anchor:
+                # Only rebind before dispatch. An Invoke exception has unknown effects.
+                require_target()
+                fresh = _find_uia_control(active_win, anchor, timeout_s=0.45)
+                pattern = fresh.GetPattern(auto.PatternId.InvokePattern) if fresh else None
             require_target()
             if not pattern or not check_before_business_uia_mutation():
                 raise RuntimeError("invoke_unavailable")
@@ -521,6 +572,7 @@ class L0SkillEngine:
                 exec_ms=round((time.perf_counter() - t0) * 1000.0, 1),
                 step_logs=step_logs,
                 committed_side_effects=committed_side_effects,
+                skill_revision=skill.get("_revision", ""),
                 attempted_effects=attempted_effects,
                 side_effect_replays=sum(max(0, count - 1) for count in dispatch_counts.values()),
                 uwp_relaunch_retries=uwp_relaunch_retries,
@@ -705,7 +757,7 @@ class L0SkillEngine:
                             ok = False
                             detail = f"control_not_found({step['anchor']})"
                         else:
-                            invoke_once(ctrl)
+                            invoke_once(ctrl, step["anchor"])
                             detail = "invoked"
 
                     elif action == "calc_enter_expression":
@@ -719,9 +771,9 @@ class L0SkillEngine:
                                 active_win, {"automation_id": aid, "depth": 8}, timeout_s=1)
                             if not btn:
                                 raise RuntimeError(f"Calculator button not found: {aid}")
-                            buttons.append(btn)
-                        for btn in buttons:
-                            invoke_once(btn)
+                            buttons.append((btn, aid))
+                        for btn, aid in buttons:
+                            invoke_once(btn, {"automation_id": aid, "depth": 8})
                         ctx["calculated"] = expr
                         detail = f"buttons={len(buttons)}"
 
@@ -821,7 +873,8 @@ class L0SkillEngine:
                                     break
                                 if time.perf_counter() >= r_deadline:
                                     break
-                                time.sleep(0.05)
+                                if wait_kill_switch_ms(32):
+                                    raise InterruptedError
                             if regex_pat and matched_val is None:
                                 ok = False
                                 detail = "readback_pattern_mismatch"
@@ -880,8 +933,20 @@ class L0SkillEngine:
                                 ok = False
                                 detail += " | document_mismatch"
                         elif ptype == "control_non_empty":
-                            c = _find_uia_control(active_win, post["anchor"], timeout_s=2.0)
-                            actual = _read_control_text(c).strip() if c else ""
+                            require_target()
+                            # Read the live property again. Rebind once on stale or missing data.
+                            c = ctrl if action == "read_control" and post["anchor"] == step["anchor"] else None
+                            try:
+                                actual = _read_control_text(c).strip() if c else ""
+                            except Exception:
+                                actual = ""
+                            if not actual:
+                                c = _find_uia_control(active_win, post["anchor"], timeout_s=2.0)
+                                actual = _read_control_text(c).strip() if c else ""
+                            require_target()
+                            if action == "read_control" and step.get("save_as") == "calc_result":
+                                if actual.replace("−", "-") != val.strip().replace("−", "-"):
+                                    raise RuntimeError("calculator_result_changed")
                             if not actual:
                                 ok = False
                                 detail += " | post_assert_failed: empty control"

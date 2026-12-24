@@ -172,7 +172,7 @@ def _launch_desktop_ui(ready_file: Path, runtime_file: Path) -> tuple[subprocess
             "--runtime-file", str(runtime_file),
         ],
         cwd=str(ROOT),
-        env=get_isolated_env(),
+        env=get_isolated_env({"SWIFTDESK_TEST_SCOPE": "office"}),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -384,6 +384,20 @@ def _failure_category(out):
     return "task_unsuccessful"
 
 
+def scratch_dialog_ready(hwnd, owner):
+    """Test cleanup only. Require exactly the owned, visible, unlocked foreground dialog."""
+    from src.safety.kill_switch import is_kill_switch_active
+    decision = check_desktop_input_safe(expected_hwnd=hwnd, require_foreground=False)
+    st = decision.probe
+    pid = ctypes.c_ulong()
+    ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+    return (decision.allowed and st.get("fg_hwnd_int") == hwnd and st.get("fg_class") == "#32770"
+            and st.get("fg_visible") and st.get("fg_cloaked") == 0
+            and str(st.get("fg_proc")).casefold() == "notepad.exe" and pid.value == owner.pid
+            and owner.is_running() and available_mb() >= MIN_AVAILABLE_MB
+            and not get_stuck_modifiers() and not is_kill_switch_active())
+
+
 def close_interrupted_test_editor(created_after, payload):
     """Classic Notepad uses Ctrl+N to replace the document, displaying a save prompt if dirty.
 
@@ -423,7 +437,7 @@ def close_interrupted_test_editor(created_after, payload):
                 discard = dlg.ButtonControl(AutomationId="CommandButton_7", searchDepth=6)
                 if (not discard.Exists(0.6) or not discard.Name.startswith(("不保存", "Don't Save")) or
                         not owner.is_running() or _read_control_text(fields[0]).rstrip("\r\n") != partial or
-                        not check_desktop_input_safe(expected_hwnd=dh, require_foreground=True).allowed):
+                        not scratch_dialog_ready(dh, owner)):
                     raise RuntimeError("Unconfirmed scratch dialog")
                 discard.GetPattern(auto.PatternId.InvokePattern).Invoke(waitTime=0)
                 break
@@ -481,7 +495,7 @@ def run_ui_gate(gate, call, proc, runtime):
             close_verified_settings(probe_desktop_state()["fg_hwnd_int"], state, started)
         return ok, dict(sample, model=out["model_used"], tokens=out["delta_tokens"],
                         first_dispatch_ms=out["first_dispatch_ms"], task_ms=out["wall_ms"],
-                        tool_calls=out["tool_call_count"], verified=verified, settings_read_only=not short)
+                        timing=out.get("cloud_timing"), tool_calls=out["tool_call_count"], verified=verified, settings_read_only=not short)
 
     payload = "本地急停测试。" * 200
     prompt = ("用 app_control 启动记事本。仅对新建的空白记事本执行一次 input_chinese_text，"

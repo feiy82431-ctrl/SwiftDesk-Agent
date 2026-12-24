@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -36,6 +37,7 @@ from src.safety.kill_switch import (
     is_kill_switch_active,
     set_f12_kill_enabled,
 )
+from src.skills.experience import quality, trace
 from src.skills.skill_draft import (
     generate_skill_draft_from_history,
     save_validated_skill_draft,
@@ -63,10 +65,11 @@ COLORS = {
     "danger": "#EF4444",
 }
 
+DESKTOP_START_MODE = "long_default"  # Helium. Explicit modes and local skills take priority.
 MODE_LABELS = [
     ("自动分层", "auto"),
-    ("短任务(Hydrogen)", "short_pilot"),
-    ("长任务(Helium)", "long_default"),
+    ("氢 (Hydrogen)", "short_pilot"),
+    ("氦 (Helium)", "long_default"),
     ("复杂(Neon)", "complex"),
 ]
 
@@ -103,7 +106,8 @@ class SwiftDeskRuntimeController:
         self._state: str = "idle"  # "idle" | "running" | "paused" | "awaiting_approval"
         self._current_task_id: str | None = None
         self._current_prompt: str = ""
-        self._current_mode: str = "auto"
+        self.selected_mode = "auto"
+        self._current_mode: str = self.selected_mode
         self._active_tier: str = "idle"
         self._active_model: str = "none"
         self._task_started_at: float | None = None
@@ -134,13 +138,18 @@ class SwiftDeskRuntimeController:
     def _history_metadata(rec):
         return {k: rec[k] for k in ("task_id", "ts", "requested_mode", "executed_mode",
                 "model_used", "success", "wall_ms", "fallback_triggered", "side_effect_replays",
-                "tool_call_count", "delta_tokens") if k in rec}
+                "tool_call_count", "delta_tokens", "skill_revision", "verified_actions") if k in rec}
 
     def _load_persisted_history(self) -> None:
         if not self.history_file.exists():
             return
         try:
-            lines = self.history_file.read_text(encoding="utf-8", errors="replace").splitlines()
+            with self.history_file.open("rb") as history:
+                end = history.seek(0, 2)
+                history.seek(max(0, end - 131072))
+                if end > 131072:
+                    history.readline(131072)
+                lines = history.read(131072).decode("utf-8", errors="replace").splitlines()
             for ln in reversed(lines[-50:]):
                 if ln.strip():
                     self._history.append(self._history_metadata(json.loads(ln)))
@@ -385,7 +394,11 @@ class SwiftDeskRuntimeController:
 
     def list_skills(self) -> list[dict[str, Any]]:
         self.orchestrator.l0.reload()
-        return self.orchestrator.l0.list_skills(include_disabled=True)
+        skills = self.orchestrator.l0.list_skills(include_disabled=True)
+        history = self.get_history()
+        for item in skills:
+            item["quality"] = quality(history, item["revision"])
+        return skills
 
     def toggle_skill(self, skill_id: str, enabled: bool) -> tuple[bool, str]:
         ok, msg = self.orchestrator.l0.set_skill_enabled(skill_id, enabled)
@@ -417,7 +430,7 @@ class SwiftDeskRuntimeController:
     def submit_task(
         self,
         prompt: str,
-        mode: str = "auto",
+        mode: str | None = None,
         allow_l0: bool = True,
         pre_check_high_risk: bool = True,
         timeout_s: float = 120.0,
@@ -432,6 +445,8 @@ class SwiftDeskRuntimeController:
                 return {"ok": False, "error": "task_already_running", "current_task_id": self._current_task_id}
             if self._closed or not self.orchestrator.ready_for_task():
                 return {"ok": False, "error": "guard_not_ready"}
+            if mode is None:
+                mode = self.selected_mode
             if not 0 < timeout_s < float("inf") or mode not in ("auto", "short_pilot", "long_default", "complex", "fast"):
                 return {"ok": False, "error": "invalid_task_options"}
             task_id = "ui_" + uuid4().hex
@@ -466,7 +481,7 @@ class SwiftDeskRuntimeController:
                     pre_check_high_risk=True,
                     verifier=verifier_for(p) if self.orchestrator._session_factory is None else None,
                     local_only=local_only, skill_id=skill_id,
-                    allow_fallback=not (local_only or skill_id),
+                    allow_fallback=not (local_only or skill_id or os.environ.get("SWIFTDESK_TEST_SCOPE") == "office"),
                 )
             except Exception as exc:
                 outcome = TaskOutcome(
@@ -487,16 +502,23 @@ class SwiftDeskRuntimeController:
                     "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                     "prompt": p,
                     "requested_mode": mode,
+                    "skill_revision": (outcome.l0_result.skill_revision if outcome and outcome.l0_result else ""),
+                    "verified_actions": (trace(outcome.l0_result) if outcome and outcome.success else []),
                     "executed_mode": outcome.mode if outcome else "error",
                     "model_used": outcome.model_used if outcome else "none",
                     "success": bool(outcome.success) if outcome else False,
                     "wall_ms": outcome.wall_ms if outcome else 0.0,
                     "first_dispatch_ms": self._first_dispatch_ms,
+                    "cloud_timing": (outcome.agy_result.timing if outcome and outcome.agy_result else {}),
+                    "timing": ([{"action": s["action"], "ms": s["ms"]}
+                                for s in outcome.l0_result.step_logs] if outcome and outcome.l0_result else []),
                     "response": (outcome.response if outcome else "")[:360],
                     "fallback_triggered": bool(outcome.fallback_triggered) if outcome else False,
                     "side_effect_replays": int(outcome.side_effect_replays) if outcome else 0,
-                    "tool_call_count": len(outcome.agy_result.tool_calls) if (outcome and outcome.agy_result) else 0,
-                    "delta_tokens": outcome.agy_result.delta_usage.total_tokens if (outcome and outcome.agy_result) else 0,
+                    "tool_call_count": (sum(a["tool_calls"] for a in outcome.fallback_chain_executed)
+                                        if outcome and outcome.fallback_chain_executed else 0),
+                    "delta_tokens": (sum(a["delta_tokens"] for a in outcome.fallback_chain_executed)
+                                     if outcome and outcome.fallback_chain_executed else 0),
                     "memory_trim": trim_info,
                     "post_rss": rss_after,
                     "approval": (
@@ -520,6 +542,8 @@ class SwiftDeskRuntimeController:
                         rec["stuck_at_stop"] = get_stuck_modifiers()
                     ready = self.orchestrator.reset_after_abort()
                     rec["guard_ready"] = ready
+                    if not rec["success"]:
+                        rec["verified_actions"] = []
                     self._persist_history_record(rec)
                     self._last_outcome = rec
                     self._history.appendleft(rec)
@@ -677,9 +701,12 @@ class LocalIPCServer:
                         "hotkey": outer.hotkeys.status() if outer.hotkeys else None,
                         "f12_kill_enabled": is_f12_kill_enabled(),
                     })
+                elif self.path == "/providers":
+                    self._send_json(200, {"ok": True, "providers": [
+                        asdict(h) for h in ctrl.orchestrator.providers.health()]})
                 elif self.path == "/quota":
                     try:
-                        q = query_agy_usage(timeout_s=12.0)
+                        q = ctrl.orchestrator.providers.resolve("gemini-helium-low").quota()
                         self._send_json(200, {
                             "ok": True,
                             "gemini_5h": q.get("gemini_5h"),
@@ -707,7 +734,7 @@ class LocalIPCServer:
                         return
                     res = ctrl.submit_task(
                         prompt=str(body.get("prompt") or ""),
-                        mode=str(body.get("mode") or "auto"),
+                        mode=body.get("mode"),
                         allow_l0=bool(body.get("allow_l0", True)),
                         pre_check_high_risk=True,
                         local_only=body.get("local_only") is True,
@@ -954,9 +981,9 @@ class SwiftDeskOverlayApp:
 
         mode_bar = tk.Frame(t, bg=COLORS["bg"], padx=8, pady=4)
         mode_bar.pack(fill="x")
-        self._tray_mode = "auto"
-        self.mode_var = tk.StringVar(value=self._tray_mode)
-        self.mode_var.trace_add("write", lambda *_: setattr(self, "_tray_mode", self.mode_var.get()))
+        self.controller.selected_mode = DESKTOP_START_MODE
+        self.mode_var = tk.StringVar(value=self.controller.selected_mode)
+        self.mode_var.trace_add("write", lambda *_: setattr(self.controller, "selected_mode", self.mode_var.get()))
         for lbl, val in MODE_LABELS:
             tk.Radiobutton(
                 mode_bar, text=lbl, variable=self.mode_var, value=val,
@@ -1004,11 +1031,20 @@ class SwiftDeskOverlayApp:
             font=("Microsoft YaHei UI", 8), cursor="hand2",
         ).pack(side="left", padx=(0, 6))
         tk.Button(
+            ctrl_bar, text="人工接管", command=self._take_over,
+            bg=COLORS["surface_alt"], fg=COLORS["text"], bd=0, padx=10, pady=4,
+            font=("Microsoft YaHei UI", 8), cursor="hand2",
+        ).pack(side="left", padx=(0, 6))
+        tk.Button(
             ctrl_bar, text="急停 (Ctrl+Alt+Esc)", command=self._on_kill,
             bg="#7F1D1D", fg="#FEE2E2", bd=0, padx=10, pady=4,
             font=("Microsoft YaHei UI", 8, "bold"), cursor="hand2",
         ).pack(side="left")
 
+        self.progress = tk.StringVar(value="等待指令")
+        tk.Label(t, textvariable=self.progress, bg=COLORS["surface_alt"], fg=COLORS["text"],
+                 font=("Microsoft YaHei UI", 9), anchor="w", padx=10, pady=4, width=1).pack(
+                     fill="x", padx=8, pady=(3, 0))
         log_frame = tk.Frame(t, bg=COLORS["bg"], padx=8, pady=6)
         log_frame.pack(fill="both", expand=True)
         self.step_text = tk.Text(
@@ -1139,6 +1175,10 @@ class SwiftDeskOverlayApp:
         self.controller.cancel()
         self.status_badge.configure(text="● 取消中", fg=COLORS["warn"])
 
+    def _take_over(self):
+        self.controller.cancel()
+        self._hide_to_tray()
+
     def _on_kill(self) -> None:
         self.controller.orchestrator.kill_switch.trigger(source="ui_button")
         self.status_badge.configure(text="● 急停触发", fg=COLORS["danger"])
@@ -1148,6 +1188,11 @@ class SwiftDeskOverlayApp:
         self.skills_listbox.delete(0, "end")
         for s in self._skills_cache:
             flag = "启用" if s["enabled"] else "禁用"
+            stats = s["quality"]
+            if stats["needs_review"]:
+                flag += " · 连续失败，请复核"
+            elif stats["frequent"]:
+                flag += " · 常用"
             self.skills_listbox.insert("end", f"[{flag}] {s['id']} | {s['name']} ({s['step_count']}步)")
 
     def _on_skill_selected(self, _ev: Any = None) -> None:
@@ -1158,6 +1203,8 @@ class SwiftDeskOverlayApp:
         info = (
             f"ID: {s['id']}  ({s['file_name']})\n"
             f"状态: {'启用' if s['enabled'] else '禁用'}\n"
+            f"版本 {s['revision']}   近期成功 {s['quality']['wins']}/{s['quality']['samples']}   "
+            f"中位耗时 {s['quality']['median_ms'] or '—'} ms\n"
             f"目标窗口: {s['target_app']}\n"
             f"UIA 锚点: {s['anchors']}\n"
             f"触发正则: {s['patterns']}\n"
@@ -1403,7 +1450,7 @@ class SwiftDeskOverlayApp:
     def _tray_state_provider(self) -> dict[str, Any]:
         hk = self.hotkeys.status()
         return {
-            "mode": self._tray_mode,
+            "mode": self.controller.selected_mode,
             "hotkey_label": hk["label"],
             "hotkey_enabled": hk["preset"] != "off",
             "f12_kill_enabled": is_f12_kill_enabled(),
@@ -1418,12 +1465,28 @@ class SwiftDeskOverlayApp:
                 if kind in ("step", "task_done") and payload.get("task_id") != self.controller._current_task_id:
                     continue
                 if kind == "step":
+                    if payload.get("stage") == "quota":
+                        q = payload["remaining"]
+                        label = (f"调用前余量   5 小时 {q['gemini_5h']:.2%}   本周 {q['gemini_weekly']:.2%}")
+                        self.quota_var.set(label)
+                        self.progress.set(label)
+                    elif payload.get("stage") == "tool":
+                        self.progress.set(f"桌面工具  {payload['tool']} · {payload.get('active_app', '')}")
+                    elif payload.get("stage") == "l0_step":
+                        self.progress.set(payload["message"])
+                    elif payload.get("stage") == "model_start":
+                        self.progress.set(f"正在核对额度并准备 {payload['model']}")
+                    else:
+                        self.progress.set(payload.get("message", "")[:52])
                     if payload.get("stage") == "paused" and self.controller._state == "paused":
                         self.status_badge.configure(text="● 已暂停", fg=COLORS["warn"])
                     win_info = f" | {payload.get('active_app')}: {payload.get('active_window')[:30]}" if payload.get("active_app") else ""
                     self._append_log(f"[{payload.get('ts')}] [{payload.get('stage')}] {payload.get('message')}{win_info}")
                 elif kind == "task_done":
                     ok = payload.get("success")
+                    note = "已验证" if ok else "未完成"
+                    self.progress.set(f"{note}  ·  {payload.get('wall_ms', 0)/1000:.2f} 秒  ·  "
+                                      f"{payload.get('tool_call_count', 0)} 次模型工具调用")
                     self.status_badge.configure(
                         text="● 就绪 (上次完成)" if ok else "● 就绪 (上次未完成)",
                         fg=COLORS["ok"] if ok else COLORS["warn"],
@@ -1501,7 +1564,9 @@ class SwiftDeskOverlayApp:
             if st["state"] == "blocked":
                 self.status_badge.configure(text="● 按取消键尝试复位", fg=COLORS["danger"])
             self.rss_label.configure(text=f"UI:{st['rss_mb']:.1f}MB HCU:{st['hcu_rss_mb']:.1f}MB")
-            self.tier_badge.configure(text=f"[{st['active_tier']}/{st['active_model']}]" if st["state"] != "idle" else "[待命]")
+            tier = {"l0_hot": "本地", "short_pilot": "Hydrogen", "long_default": "Helium",
+                    "complex": "Neon"}.get(st["active_tier"], "调度")
+            self.tier_badge.configure(text=tier if st["state"] != "idle" else "待命")
             self.active_win_var.set(
                 f"当前窗口：{st['active_app'] or '无'} — {(st['active_window'] or '')[:42]} | 耗时：{st['elapsed_ms']/1000.0:.1f}s"
             )
@@ -1562,6 +1627,9 @@ class SwiftDeskOverlayApp:
             pass
 
     def run(self) -> None:
+        # Load UIA while startup work is in flight. COM initialization stays per worker.
+        threading.Thread(target=__import__, args=("uiautomation",), daemon=True,
+                         name="SwiftDeskUIAImport").start()
         bound_port = self.ipc.start()
         self._write_runtime_ipc_file(bound_port)
         hk_st = self.hotkeys.start()

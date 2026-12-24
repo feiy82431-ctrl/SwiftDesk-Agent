@@ -185,9 +185,9 @@ class Win32TrayIcon:
         try:
             _u32.AppendMenuW(menu, MF_STRING, IDM_TOGGLE, f"显示 / 隐藏悬浮窗 ({hk_label})")
             _u32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-            _u32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if cur_mode == "auto" else 0), IDM_MODE_AUTO, "模式：自动分层 (推荐)")
-            _u32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if cur_mode == "short_pilot" else 0), IDM_MODE_SHORT, "模式：短任务试点 (Hydrogen)")
-            _u32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if cur_mode == "long_default" else 0), IDM_MODE_LONG, "模式：长任务稳健 (Helium)")
+            _u32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if cur_mode == "auto" else 0), IDM_MODE_AUTO, "模式：自动分层")
+            _u32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if cur_mode == "short_pilot" else 0), IDM_MODE_SHORT, "模式：氢 (Hydrogen)")
+            _u32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if cur_mode == "long_default" else 0), IDM_MODE_LONG, "模式：氦 (Helium)")
             _u32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if cur_mode == "complex" else 0), IDM_MODE_COMPLEX, "模式：复杂自愈 (Neon)")
             _u32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
             _u32.AppendMenuW(menu, MF_STRING, IDM_OPEN_SKILLS, "技能管理与历史")

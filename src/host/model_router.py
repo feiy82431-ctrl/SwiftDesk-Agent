@@ -107,6 +107,9 @@ def route_model_tier(
 
     # Free-form prompt heuristic: conservative — ONLY route unambiguous short single-app tasks to Hydrogen
     text = (prompt or "").strip()
+    if (re.search(r"多步排错|故障诊断|逐项排查|复杂推理", text) or
+            (len(text) > 220 and len(re.findall(r"然后|接着|并且|最后|再将", text)) >= 3)):
+        return RoutingDecision("complex", COMPLEX_SELF_HEAL_MODEL, reason="auto_diagnostic_or_many_steps")
     if text and not _LONG_OR_COMPLEX_RE.search(text) and _SHORT_SINGLE_APP_RE.search(text) and len(text) <= 220:
         return RoutingDecision(
             tier="short_pilot",

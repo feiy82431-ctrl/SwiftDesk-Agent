@@ -26,6 +26,8 @@ from ctypes import wintypes
 import gc
 import hashlib
 import tempfile
+from functools import wraps
+from src.safety.turn_fence import TurnFence, ENV_NAME
 import math
 from pathlib import Path
 from src.safety.resources import available_mb, MIN_AVAILABLE_MB
@@ -112,6 +114,7 @@ class TurnResult:
     peak_cpu_percent: float = 0.0
     memory: MemoryBreakdown = field(default_factory=MemoryBreakdown)
     recovered_from_crash: bool = False
+    timing: dict[str, Any] = field(default_factory=dict)
 
 
 class AgyLoginRequired(RuntimeError):
@@ -359,6 +362,22 @@ def desktop_workspace() -> Path:
     return dest
 
 
+def _guard_turn(send):
+    @wraps(send)
+    def guarded(self, *args, **kwargs):
+        if not self._sending.acquire(False):
+            raise RuntimeError("当前会话正在执行任务")
+        self.timing = {"reused": self.is_alive()}
+        try:
+            result = send(self, *args, **kwargs)
+            result.timing = dict(self.timing)
+            return result
+        finally:
+            self.fence.end()
+            self._sending.release()
+    return guarded
+
+
 class AgySession:
     """Single persistent `agy --input-format stream-json --output-format stream-json` host."""
 
@@ -372,7 +391,9 @@ class AgySession:
     ) -> None:
         self.model = model
         self.cwd = cwd or str(CONFIG_DIR / "desktop_runtime")
-        self.extra_env = extra_env or {}
+        self.fence = TurnFence()
+        self._sending = threading.Lock()
+        self.extra_env = {**(extra_env or {}), ENV_NAME: self.fence.name}
         self.skip_permissions = skip_permissions
         self.on_event = on_event
 
@@ -503,6 +524,7 @@ class AgySession:
                 if len(lines) > 200:
                     del lines[:-200]
 
+    @_guard_turn
     def send_turn(
         self,
         prompt: str,
@@ -524,7 +546,13 @@ class AgySession:
 
         checkpoint()
         self._build_cmd()
-        enforce_quota_guard()
+        quota_started = time.perf_counter()
+        quota = enforce_quota_guard()
+        self.timing["quota_ms"] = round((time.perf_counter() - quota_started) * 1000, 1)
+        if isinstance(quota, dict):
+            self.timing["remaining"] = {k: quota.get(k) for k in ("gemini_5h", "gemini_weekly")}
+            if self.on_event:
+                self.on_event({"event": "quota", "remaining": self.timing["remaining"]})
         checkpoint()
         recovered = False
         if not self.is_alive():
@@ -548,6 +576,8 @@ class AgySession:
         min_avail = init_mem.system_min_available_ram_mb
 
         checkpoint()
+        self.fence.begin()
+        self.timing["send_ms"] = round((time.perf_counter() - t_start) * 1000, 1)
         msg = {"event": "user", "message": {"content": prompt}}
         try:
             self._proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
@@ -565,6 +595,8 @@ class AgySession:
         # Per-step exact usage accumulator (prevents cross-task token drift on timeout or resume!)
         step_usage = self._zero_usage()
         seen_usage_steps: set[int] = set()
+        seen_tools = set()
+        previous, repeats = None, 0
 
         def _update_samples() -> None:
             nonlocal peak_cpu, peak_sd, peak_agy, peak_tgt, min_avail
@@ -682,9 +714,12 @@ class AgySession:
                 self.init_ms = round((time.perf_counter() - self._spawn_t0) * 1000.0, 1)
                 self.conversation_id = ev.get("conversation_id") or self.conversation_id
                 self.init_payload = ev.get("init")
+                self.timing["init_ms"] = self.init_ms
             elif ev_type == "step_update":
                 su = ev.get("step_update") or {}
                 st = su.get("step_type")
+                if st and "first_step_ms" not in self.timing:
+                    self.timing["first_step_ms"] = round((time.perf_counter() - t_start) * 1000, 1)
                 state = su.get("state")
                 sidx = su.get("step_index")
 
@@ -705,7 +740,18 @@ class AgySession:
                     if ttfa_first_desktop_ms is None and _is_desktop_action_tool(tname, ti):
                         ttfa_first_desktop_ms = now_ms
                     if state in ("DONE", "ERROR"):
+                        if sidx is not None:
+                            if sidx in seen_tools:
+                                continue
+                            seen_tools.add(sidx)
                         params = ti.get("parameters") or {}
+                        signature = (tname, json.dumps(params, sort_keys=True), str(ti.get("output")))
+                        repeats = repeats + 1 if previous == signature else 1
+                        previous = signature
+                        if repeats >= 4 or len(tool_calls) >= 63:
+                            self.fence.end()
+                            self.reset_session()
+                            raise InterruptedError("重复工具结果或达到单轮工具上限，已停止并禁止重放")
                         tool_calls.append({
                             "tool_name": tname,
                             "state": state,
@@ -715,6 +761,7 @@ class AgySession:
                             "error": ti.get("error"),
                         })
             elif ev_type == "result":
+                self.fence.end()
                 result_payload = ev.get("result") or {}
                 break
 
@@ -722,6 +769,11 @@ class AgySession:
         wall_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
         assert result_payload is not None
         self.conversation_id = result_payload.get("conversation_id") or self.conversation_id
+        self.timing["first_tool_ms"] = ttfa_first_tool_ms
+        self.timing["first_desktop_ms"] = ttfa_first_desktop_ms
+        self.timing["cli_wall_ms"] = wall_ms
+        self.timing["tool_sum_ms"] = round(sum(
+            c["duration_seconds"] for c in tool_calls if type(c["duration_seconds"]) in (int, float)) * 1000, 1)
         cum_turns = int(result_payload.get("num_turns") or 0)
         cum_dur = float(result_payload.get("duration_seconds") or 0.0)
         cum_usage = result_payload.get("usage") or {}

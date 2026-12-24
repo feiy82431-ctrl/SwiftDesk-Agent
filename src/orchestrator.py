@@ -22,8 +22,8 @@ from typing import Any, Callable
 from src.safety.resources import TaskBudget
 from src.safety.kill_switch import get_stuck_modifiers
 from src.mcp.swiftdesk_core_mcp import _UIA_EXEC
-from src.common.paths import MCP_CONFIG_FILE, CONFIG_DIR
-import json
+from src.host.providers import (Registry, GoogleProvider, MuseProvider, LocalProvider, ModelSession,
+                                ProviderBlocked, safe_to_switch)
 from src.host.agy_session import AgySession, TurnResult, QuotaThresholdExceeded
 from src.host.model_router import (
     COMPLEX_SELF_HEAL_MODEL,
@@ -35,6 +35,7 @@ from src.host.model_router import (
 from src.safety.approval_gate import ApprovalCoordinator, ApprovalRecord, classify_high_risk
 from src.safety.desktop_guard import ReversibleKeepAwake, check_desktop_input_safe, probe_desktop_state
 from src.safety.kill_switch import KillSwitchDaemon, is_kill_switch_active
+from src.skills.experience import ACTIONS
 from src.skills.skill_engine import L0SkillEngine, SkillExecutionResult
 
 FAST_MODEL = LONG_DEFAULT_MODEL
@@ -122,7 +123,8 @@ class SwiftDeskOrchestrator:
 
         self.approval = approval_coordinator or ApprovalCoordinator()
         self._session_factory = session_factory
-        self._sessions: dict[str, AgySession] = {}
+        self.providers = Registry(GoogleProvider(engine_profile, ui_runtime_file), MuseProvider(), LocalProvider())
+        self._sessions: dict[str, ModelSession] = {}
 
         # Runtime pause/cancel controls (used by desktop UI)
         self._pause_ev = threading.Event()
@@ -131,8 +133,14 @@ class SwiftDeskOrchestrator:
 
     def pause(self) -> None:
         self._pause_ev.clear()
+        for session in list(self._sessions.values()):
+            if isinstance(session, AgySession):
+                session.fence.pause(True)
 
     def resume(self) -> None:
+        for session in list(self._sessions.values()):
+            if isinstance(session, AgySession):
+                session.fence.pause(False)
         self._pause_ev.set()
 
     def cancel_current(self) -> None:
@@ -157,14 +165,14 @@ class SwiftDeskOrchestrator:
         if is_kill_switch_active():
             return False
         self._cancel_ev.clear()
-        self._pause_ev.set()
+        self.resume()
         return True
 
     def ready_for_task(self) -> bool:
         return (not self._run_lock.locked() and not self._cancel_ev.is_set() and
                 not is_kill_switch_active() and self.guard_ready() and _UIA_EXEC.drain())
 
-    def _get_session(self, model: str, on_event: Callable[[dict[str, Any]], None] | None = None) -> AgySession:
+    def _get_session(self, model: str, on_event: Callable[[dict[str, Any]], None] | None = None) -> ModelSession:
         sess = self._sessions.get(model)
         if sess is None:
             for old in list(self._sessions):
@@ -172,17 +180,7 @@ class SwiftDeskOrchestrator:
             if self._session_factory is not None:
                 sess = self._session_factory(model, on_event)
             else:
-                if self.engine_profile != "hcu":
-                    raise RuntimeError("自动云端执行仅启用已配置保护的 HCU。CUA 保留为独立备用")
-                expected = CONFIG_DIR / f"mcp_profile_{self.engine_profile}.json"
-                if (self.engine_profile not in {"hcu", "cua"} or
-                        json.loads(expected.read_text(encoding="utf-8-sig")) !=
-                        json.loads(MCP_CONFIG_FILE.read_text(encoding="utf-8-sig"))):
-                    raise RuntimeError("当前引擎配置不匹配，已保留原配置")
-                extra_env: dict[str, str] = {}
-                if self.ui_runtime_file:
-                    extra_env["SWIFTDESK_UI_RUNTIME_FILE"] = str(self.ui_runtime_file)
-                sess = AgySession(model=model, extra_env=extra_env, on_event=on_event)
+                sess = self.providers.resolve(model).connect(model, on_event)
             self._sessions[model] = sess
         else:
             sess.on_event = on_event
@@ -205,7 +203,10 @@ class SwiftDeskOrchestrator:
     ) -> None:
         if not on_step:
             return
-        probe = probe_desktop_state(include_ram=False)
+        if stage in ("model_start", "tool", "l0_step"):
+            probe = probe_desktop_state(include_ram=False)
+        else:
+            probe = {}
         payload = {
             "ts": time.strftime("%H:%M:%S"),
             "stage": stage,
@@ -226,7 +227,7 @@ class SwiftDeskOrchestrator:
             while not self._pause_ev.is_set():
                 if self._cancel_ev.is_set() or is_kill_switch_active():
                     return False
-                time.sleep(0.05)
+                self._pause_ev.wait(0.02)
             self._emit_step(on_step, "resumed", "任务已恢复执行")
         return not (self._cancel_ev.is_set() or is_kill_switch_active())
 
@@ -249,11 +250,12 @@ class SwiftDeskOrchestrator:
                     return TaskOutcome("blocked", False, budget.reason, 0)
                 self.l0.checkpoint = lambda: self._wait_if_paused(on_step)
                 self.l0.on_step = lambda i, action: self._emit_step(
-                    on_step, "l0_step", f"本地步骤 {i} · {action}", index=i, action=action)
+                    on_step, "l0_step", f"第 {i} 步 · {ACTIONS.get(action, action)}", index=i, action=action,
+                    tier="l0_hot", model="none")
                 try:
                     out = self._execute(prompt, mode, task_id, complex_mode, allow_l0, allow_fallback,
                                         timeout_s, on_step, verifier, True, local_only, skill_id)
-                except (InterruptedError, QuotaThresholdExceeded) as exc:
+                except (InterruptedError, QuotaThresholdExceeded, ProviderBlocked) as exc:
                     out = TaskOutcome("blocked", False, str(exc), 0)
                 budget.check()
             out.wall_ms = round((time.monotonic() - start) * 1000, 1)
@@ -327,6 +329,9 @@ class SwiftDeskOrchestrator:
             )
 
         use_l0 = self.enable_l0 if allow_l0 is None else allow_l0
+        if "办公沙盒" in prompt:
+            # No office sandbox command, including malformed input, may reach a cloud provider.
+            local_only = True
         l0_res: SkillExecutionResult | None = None
         fallback_chain_executed: list[dict[str, Any]] = []
 
@@ -461,6 +466,8 @@ class SwiftDeskOrchestrator:
                 )
 
                 def _on_agy_ev(ev: dict[str, Any]) -> None:
+                    if ev.get("event") == "quota":
+                        self._emit_step(on_step, "quota", "已核对订阅额度", remaining=ev["remaining"])
                     if ev.get("event") == "step_update":
                         su = ev.get("step_update") or {}
                         if su.get("step_type") == "tool" and su.get("state") in ("RUNNING", "ACTIVE", "DONE", "ERROR"):
@@ -469,10 +476,13 @@ class SwiftDeskOrchestrator:
                             self._emit_step(on_step, "tool", f"[{tier_name}] {tn} ({su.get('state')})", tool=tn, state=su.get("state"))
 
                 session = self._get_session(model_slug, on_event=_on_agy_ev)
+                if not self._wait_if_paused(on_step):
+                    return TaskOutcome("cancelled", False, "任务已取消", 0)
                 turn_prompt = effective_prompt
                 if self.decorate_desktop_prompt:
                     turn_prompt = (
-                        "仅用 sd_core 的 app_control 启动或聚焦指定应用。用 sd_hcu AX 的 apps/find/observe 观察。"
+                        "当前任务独立，禁止沿用前次引用。仅用 sd_core app_control 启动或聚焦指定应用。"
+                        "用 sd_hcu AX 定向 find/observe，不要全屏或列举其他应用。"
                         "计算器用 AX observe(app=CalculatorApp) 读取当前按键。AX act 只用 type=click 和 ref。"
                         "将数字和紧随其后的运算符合批，运算符后重新 observe 再用新引用。若返回 stale_ref，"
                         "只继续已确认未执行的剩余步骤，禁止重放。记事本前台先单独用 AX act "
@@ -480,6 +490,8 @@ class SwiftDeskOrchestrator:
                         "设置只读。禁止操作聊天软件。检查真实结果，不能完成时报告原因。用户指令如下。\n"
                         + turn_prompt
                     )
+                if "核对计算器显示结果并返回最终数值" in turn_prompt:
+                    turn_prompt += "\n确认显示结果后，仅回复最终数字，不要附加文字、标点或 Markdown。"
                 if attempt_idx > 0 and last_turn is not None:
                     turn_prompt = (
                         f"上一档位（{last_tier}/{last_model}）未能可靠完成任务（状态={last_turn.status}，错误={last_turn.error}）。"
@@ -504,7 +516,9 @@ class SwiftDeskOrchestrator:
                     verified_ok = False
                     verify_note = "模型已返回，尚无独立桌面验证"
                 if verified_ok and verifier is not None:
+                    verify_start = time.perf_counter()
                     verified_ok, verify_note = verifier(turn.response)
+                    turn.timing["verify_ms"] = round((time.perf_counter() - verify_start) * 1000, 1)
 
                 fallback_chain_executed.append({
                     "attempt": attempt_idx + 1,
@@ -515,6 +529,7 @@ class SwiftDeskOrchestrator:
                     "verify_note": verify_note,
                     "wall_ms": turn.wall_ms,
                     "delta_tokens": turn.delta_usage.total_tokens,
+                    "tool_calls": len(turn.tool_calls),
                 })
 
                 if verified_ok:
@@ -551,10 +566,7 @@ class SwiftDeskOrchestrator:
 
                 # Only a rejected, undispatched turn or a pure response that failed
                 # an independent verifier may proceed to a different model.
-                safe_retry = turn.status in ("MODEL_UNAVAILABLE", "NO_CAPACITY") or (
-                    turn.status == "SUCCESS" and verifier is not None and not verified_ok)
-                if (turn.tool_calls or turn.ttfa_first_tool_ms is not None
-                        or turn.ttfa_first_desktop_action_ms is not None or not safe_retry):
+                if not safe_to_switch(turn, verifier is not None and not verified_ok):
                     self._emit_step(on_step, "unverified", verify_note or "操作结果未确认，停止自动重试")
                     break
                 self._emit_step(

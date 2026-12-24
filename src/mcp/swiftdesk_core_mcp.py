@@ -33,6 +33,7 @@ from src.common.dpi import (
 from src.common.paths import CACHE_DIR, SANDBOX_DIR, get_isolated_env
 from src.skills.verified_io import sandbox_text
 from src.safety.approval_gate import classify_high_risk
+from src.safety.turn_fence import admit
 from src.safety.resources import available_mb, MIN_AVAILABLE_MB
 from urllib.parse import urlsplit
 from src.mcp.winrt_ocr import WinRtOcrClient
@@ -1091,7 +1092,7 @@ def main() -> None:
                     "result": {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "swiftdesk-core", "version": "0.1.0"},
+                        "serverInfo": {"name": "swiftdesk-core", "version": "0.2.0-rc.1"},
                     },
                 })
             elif method == "notifications/initialized":
@@ -1107,12 +1108,20 @@ def main() -> None:
                 tname = params.get("name")
                 targs = params.get("arguments") or {}
                 try:
-                    if available_mb() < MIN_AVAILABLE_MB or is_kill_switch_active():
+                    if not admit() or available_mb() < MIN_AVAILABLE_MB or is_kill_switch_active():
                         out = {"ok": False, "code": "STOPPED"}
                     elif classify_high_risk(json.dumps(targs, ensure_ascii=False)).is_high_risk:
                         out = {"ok": False, "code": "REQUIRES_LOCAL_REVIEW"}
+                    elif os.environ.get("SWIFTDESK_TEST_SCOPE") == "office" and (
+                        tname == "capture_region_fast" or (tname == "app_control" and (
+                            targs.get("action") == "list_windows" or
+                            str(targs.get("target", "")).casefold() not in {
+                                "计算器", "calculator", "calc", "记事本", "notepad", "设置", "settings",
+                                "ms-settings:easeofaccess-cursor"} or targs.get("args")))):
+                        out = {"ok": False, "code": "OUTSIDE_TEST_SCOPE"}
                     elif tname == "input_chinese_text":
-                        out = tool_input_chinese_text(**targs)
+                        out = (tool_input_chinese_text(**targs) if admit("text") else
+                               {"ok": False, "code": "ALREADY_ATTEMPTED"})
                     elif tname == "app_control":
                         out = tool_app_control(**targs)
                     elif tname == "capture_region_fast":

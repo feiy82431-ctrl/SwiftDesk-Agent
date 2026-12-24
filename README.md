@@ -1,10 +1,10 @@
-# SwiftDesk Agent
+# SwiftDesk Agent · v0.2.0-rc.1
 
-Windows 11 上的中文桌面助手。按 `Ctrl+Alt+Space` 唤出命令窗，输入任务，在步骤流中查看执行进度。按 `Ctrl+Alt+Esc` 急停，默认也可以用 `F12`。首次使用请在空白测试桌面验证快捷键。
+面向简体中文 Windows 11 的桌面助手。按 **Ctrl+Alt+Space** 唤出命令窗，输入任务并查看步骤、目标应用和最近一次调用前的额度。**Ctrl+Alt+Esc** 急停，默认也可用 F12。建议在空白测试桌面先验证快捷键。
 
-## 先试本地任务
+## 快速启动
 
-需要简体中文 Windows 11、64 位 Python 3.12（含 Tk）、Git 和 Windows 计算器。将源码放在 D 盘普通目录，例如 `D:\SwiftDesk-Agent`，在仓库根目录用 PowerShell 执行以下命令。
+准备 64 位 Python 3.12（含 Tk）、Git、系统 Edge 和 Windows 计算器。将发行包解压到 D 盘普通目录，在项目根目录用 PowerShell 执行以下命令。
 
 ```powershell
 .\scripts\setup.ps1 -Dev
@@ -12,37 +12,52 @@ Windows 11 上的中文桌面助手。按 `Ctrl+Alt+Space` 唤出命令窗，输
 .\scripts\launch_swiftdesk_ui.ps1
 ```
 
-如有多个 Python 版本，在安装命令后追加 `-Python 'D:\Python312\python.exe'` 指定解释器。安装脚本在项目内创建虚拟环境、缓存和本机配置。移动项目后应重建虚拟环境，审阅模板并用 `scripts\configure.py --refresh` 重新生成路径。
+多个 Python 版本并存时可在安装命令后追加 `-Python 'D:\Python312\python.exe'`。安装脚本在项目里创建虚拟环境、缓存目录和本机配置，依赖从 PyPI 安装。移动项目后需重新建立虚拟环境，检查模板后用 `scripts\configure.py --refresh` 更新路径。发行包没有另外打包 Python 或第三方程序。
 
-保留默认的 **L0 本地优先**，试试「打开 Windows 计算器，计算 43 * 17 + 6，核对计算器显示结果并返回最终数值。」显示结果应为 **737**。本地技能通过 Windows UI Automation 定位控件，命中规则时无需模型。“本地优先”允许未匹配的任务转到云端。通过本地接口提交任务时，可设置 `local_only=true` 限定本地执行。
+## 先用本地技能
 
-## 启用云端桌面任务（可选）
+勾选 **L0 本地优先**，输入下面的指令。
 
-1. 准备自己的 [Google Antigravity CLI](https://antigravity.google/) 和订阅，程序查找 `%LOCALAPPDATA%\agy\bin\agy.exe`。通过 `.\.venv\Scripts\python.exe -B scripts\login_agy.py` 在独立环境完成登录。请勿提交授权码、配置或日志。
-2. 从自己信任并有权使用的 Windows HCU 安装中取得 `computer-use.exe`、`computer-use-windows-provider.exe` 和 `computer-use-input-ack.dll`。执行 `.\.venv\Scripts\python.exe -B scripts\import_hcu.py 'D:\Tools\hcu'`，将示例目录换为这三个文件所在的文件夹。导入脚本只接受与实测构建摘要一致的文件，并在有许可文件时一并复制。源码包不附带这些二进制文件。
-3. 重启客户端，在命令窗允许云端路由。使用前请确认应用、目标窗口和当前桌面内容可以交给模型处理。模型可能接收任务文本、可访问性树和画面信息。请勿在包含隐私、凭据或重要业务数据的桌面上试运行。
+> 打开 Windows 计算器，计算 43 * 17 + 6，核对计算器显示结果并返回最终数值。
 
-默认通过受控的 HCU 和 SwiftDesk 核心工具操作桌面。CLI 配置关闭额外积分消费，要求剩余 5 小时额度至少 15%、周额度至少 20%。可用内存低于 500 MB 时停止操作。系统锁定、目标不明确或审批通道不可用时，受保护操作会被拒绝。随时留意前台窗口，切勿将桌面自动化当作安全隔离环境。
+按键与结果核对在真实计算器中完成，预期返回 **737**。命中 L0 时无需模型。普通任务未命中可转云端，通过本地接口提交时可传 `local_only=true` 限定本地。办公沙盒指令不会转到云端。
 
-## 实机验证
+### 办公沙盒
 
-常规 pytest 默认跳过 5 项会操作真实桌面的测试。在无人使用的独立桌面，保存工作，退出 SwiftDesk、计算器、记事本、设置及其他桌面控制程序，再选择以下命令。完整门禁会占用订阅额度，需事先配置云端引擎。
+将测试文件放入 `sandbox_test\office\采购\`。可用下面的指令试运行。
+
+| 指令 | 准备材料与输出 |
+| --- | --- |
+| 办公沙盒「采购」列出文件 | 列出受支持的顶层文件 |
+| 办公沙盒「采购」分类归档并编号副本 | 创建按扩展名分类、带序号的副本，保留原件 |
+| 办公沙盒「采购」汇总Excel到Word | 一本单表 xlsx，首行两列为“项目”“金额”。生成并回读“汇总.docx” |
+| 办公沙盒「采购」核对PDF页数 | 汇总未加密 PDF 的页数 |
+| 办公沙盒「采购」用Edge对比网页 | 准备 2 至 6 个静态 HTML，每个含 main、h1、p。用隔离 Edge 读取各页标题和首段 |
+| 办公沙盒「采购」整理办公资料 | 核对 PDF、生成汇总、分类归档并复查输入。中断后可以重交同一指令 |
+
+仅使用可信测试文件。目标冲突或归档清单变化会停止操作。不要在正在处理的目录中改动输入。实测边界和约束见[架构说明](docs/architecture_v02.md)。
+
+## 模型及安全
+
+- 桌面默认 **Helium**。可手选 Hydrogen、Helium、Neon 或自动分层。命中本地技能时优先本地。Muse 和本地视觉模型仅完成离线适配，不能发起推理。详见 [Muse 评估](docs/muse_evaluation.md)。
+- 云端可选。需要自己的 [Google Antigravity CLI](https://antigravity.google/) 订阅和受支持的 Windows HCU。CLI 预期位于 `%LOCALAPPDATA%\agy\bin\agy.exe`。通过 `.\.venv\Scripts\python.exe -B scripts\login_agy.py` 在项目隔离目录内完成官方登录。
+- 从有权使用的 HCU 安装中取得 `computer-use.exe`、`computer-use-windows-provider.exe` 和 `computer-use-input-ack.dll`。运行 `.\.venv\Scripts\python.exe -B scripts\import_hcu.py 'D:\Tools\hcu'`，指定上述文件所在目录。脚本核对已测试构建摘要。重启客户端后再提交云端任务。
+- `useG1Credits=false`。云端逐轮核对五小时剩余至少 15%、周剩余至少 20%。可用物理内存低于 500 MiB 会停止任务。高风险审批、锁屏保护、焦点校验和急停保留。暂停在安全检查点生效，人工接管会取消任务并收起悬浮窗。中止后请核对已发生的操作。
+- 只在允许模型处理当前任务及桌面信息的环境中使用。云端可能接收控件树、图像和任务内容。避免处理凭据、私人聊天、支付或重要文件。客户端历史仅持久化元数据，本地 CLI 的会话和日志也需妥善保管，勿公开提交。
+
+## 验收
+
+普通 pytest 默认跳过 5 项独占桌面测试。保存工作，关闭待测应用和其他控制器，确保前台无人操作。下列命令逐条单独运行。后两项需要官方订阅，消耗额度。
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m pytest -q --live-desktop tests
+.\.venv\Scripts\python.exe -B scripts\measure_office.py --rounds 3 --edge --soak-seconds 300
 .\.venv\Scripts\python.exe -B scripts\run_phase3_iter2_gates.py --live
+.\.venv\Scripts\python.exe -B scripts\measure_models.py --live --settings-pairs
 ```
 
-请勿在测试中抢占焦点。门禁覆盖桌面功能、热键和本地技能、短任务、只读设置查询、取消与急停恢复、审批。结果保存在本机 `logs/`。源代码、配置模板及本机实测范围见 [验证记录](VALIDATION.md)。
+- [实测记录与未验证项目](VALIDATION.md)
+- [候选版本说明](RELEASE_NOTES.md)
+- [第三方组件](THIRD_PARTY.md)与 [MIT 许可](LICENSE)
 
-## 代码导览
-
-| 目录 | 用途 |
-| --- | --- |
-| `src/ui`、`src/orchestrator.py` | 托盘、命令窗、任务调度 |
-| `skills_l0`、`src/skills` | 本地 YAML 技能与控件定位 |
-| `src/host`、`src/mcp` | CLI 会话、受控桌面工具 |
-| `src/safety`、`templates` | 桌面保护、急停、审批与配置模板 |
-| `tests`、`scripts` | 回归测试、安装与验收工具 |
-
-本项目采用 [MIT 许可证](LICENSE)。[第三方组件](THIRD_PARTY.md) 各自适用原有许可和服务条款。
+所有源代码和配置模板均在发行包内。真实测试材料、账号和历史日志不随包发布。

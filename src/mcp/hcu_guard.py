@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.safety.turn_fence import admit
 from src.common.paths import HCU_EXE, get_isolated_env
 from src.safety.approval_gate import classify_high_risk
 from src.safety.desktop_guard import check_desktop_input_safe
@@ -37,6 +39,15 @@ def permitted(message: dict) -> bool:
     proc = str(guard.probe.get("fg_proc") or "").casefold()
     if proc in {"qq.exe", "wechat.exe", "weixin.exe"}:
         return False
+    if os.environ.get("SWIFTDESK_TEST_SCOPE") == "office":
+        if params.get("name") != "AX" or args.get("mode") == "apps":
+            return False
+        app = str(args.get("app", "")).casefold().removesuffix(".exe")
+        if args.get("mode") in ("find", "observe") and app not in (
+                "calculatorapp", "systemsettings", "notepad"):
+            return False
+        if "window" in args:
+            return False
     actions = args.get("actions") or []
     if not isinstance(actions, list) or len(actions) > 64 or any(not isinstance(a, dict) for a in actions):
         return False
@@ -88,7 +99,14 @@ def serve(child, incoming, outgoing):
             request = {}
             try:
                 request = json.loads(raw)
-                allowed = isinstance(request, dict) and permitted(request)
+                allowed = isinstance(request, dict)
+                if allowed and request.get("method") == "tools/call":
+                    allowed = admit()  # await resume BEFORE checking the active window
+                allowed = allowed and permitted(request)
+                if allowed and request.get("method") == "tools/call":
+                    actions = request["params"]["arguments"].get("actions") or []
+                    if any(a.get("type") == "keypress" for a in actions):
+                        allowed = admit("new_tab") and permitted(request)
             except Exception:
                 allowed = False
             if allowed and not is_kill_switch_active():

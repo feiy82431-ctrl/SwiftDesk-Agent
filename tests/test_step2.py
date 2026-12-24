@@ -282,6 +282,10 @@ def test_hidden_tk_dpi_tray_snapshot_no_hooks(tmp_path):
         ui.root.update_idletasks()
         assert ui.root.state() == "withdrawn" and is_per_monitor_v2(ui.root.winfo_id())
         assert ui.root.winfo_reqwidth() <= ui.root.winfo_screenwidth()
+        from src.host.model_router import route_model_tier
+        assert ui.mode_var.get() == ui._tray_state_provider()["mode"] == "long_default"
+        assert route_model_tier("打开计算器计算 99+1", ui.controller.selected_mode).model == "gemini-helium-low"
+        assert ui.l0_var.get()
         ui.mode_var.set("complex")
         result = []
         worker = threading.Thread(target=lambda: result.append(ui._tray_state_provider()["mode"]))
@@ -555,6 +559,11 @@ def test_tray_uses_auto_prompt_routing(controller, monkeypatch):
     controller.submit_task("打开计算器计算 99+1")
     until(lambda: controller._state == "idle")
     assert seen == ["short_pilot"]
+    controller.selected_mode = "long_default"
+    for options in ({}, {"mode": "short_pilot"}, {"mode": "auto"}):
+        assert controller.submit_task("打开计算器计算 99+1", **options)["ok"]
+        until(lambda: controller._state == "idle")
+    assert seen == ["short_pilot", "long_default", "short_pilot", "short_pilot"]
 
 
 def test_local_only_and_cloud_disabled_when_no_quota(controller):
