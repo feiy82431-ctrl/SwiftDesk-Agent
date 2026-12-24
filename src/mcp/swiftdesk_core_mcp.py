@@ -451,16 +451,17 @@ def _send_unicode_text(text: str, expected_hwnd: int | None = None, expected_foc
     sent = 0
     norm = text.replace("\r\n", "\n")
 
-    if not check_desktop_input_safe(expected_hwnd=expected_hwnd, require_foreground=True).allowed:
+    if not check_desktop_input_safe(expected_hwnd=expected_hwnd, require_foreground=True, include_title=False).allowed:
         return (0, True)
 
+    block_started = time.perf_counter()
     for ch in norm:
         if is_kill_switch_active():
             record_worker_ack()
             return (sent, True)
         if expected_focus and _focus_handle() != expected_focus:
             return (sent, True)
-        if not check_desktop_input_safe(expected_hwnd=expected_hwnd, require_foreground=True).allowed:
+        if not check_desktop_input_safe(expected_hwnd=expected_hwnd, require_foreground=True, include_title=False).allowed:
             return (sent, True)
         batch: list[tuple[int, int, int]] = []
         if ch == "\n":
@@ -486,19 +487,29 @@ def _send_unicode_text(text: str, expected_hwnd: int | None = None, expected_foc
         if not ok:
             return (sent, True)
         sent += 1
-        if sent % 8 == 0 and wait_kill_switch_ms(2):
-            record_worker_ack()
-            return (sent, True)
+        if sent % 8 == 0:
+            # Include focus, lock and dispatch work in the pacing interval.
+            # A zero-time event wait still samples the emergency signal at this boundary.
+            remaining = max(0.0, 2.0 - (time.perf_counter() - block_started) * 1000)
+            if wait_kill_switch_ms(remaining):
+                record_worker_ack()
+                return (sent, True)
+            block_started = time.perf_counter()
     return (sent, False)
 
 
-def list_visible_windows() -> list[dict[str, Any]]:
+def list_visible_windows(*, classes: set[str] | None = None) -> list[dict[str, Any]]:
     """Enumerate visible top-level windows with process name, class, title, physical rect."""
     windows: list[dict[str, Any]] = []
     EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def _cb(hwnd: int, _lparam: int) -> bool:
         if not _user32.IsWindowVisible(hwnd):
+            return True
+        cls_buf = ctypes.create_unicode_buffer(256)
+        _user32.GetClassNameW(hwnd, cls_buf, 256)
+        cls_name = cls_buf.value
+        if classes is not None and cls_name.casefold() not in classes:
             return True
         length = _user32.GetWindowTextLengthW(hwnd)
         if length <= 0:
@@ -508,10 +519,6 @@ def list_visible_windows() -> list[dict[str, Any]]:
         title = buf.value.strip()
         if not title:
             return True
-        cls_buf = ctypes.create_unicode_buffer(256)
-        _user32.GetClassNameW(hwnd, cls_buf, 256)
-        cls_name = cls_buf.value
-
         pid = wintypes.DWORD(0)
         _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         proc_name = ""
@@ -549,7 +556,15 @@ def _match_windows(target: str) -> list[dict[str, Any]]:
     alias_entry = APP_ALIASES.get(t_low)
     alias_procs = alias_entry[1] if alias_entry else []
     alias_titles = alias_entry[2] if alias_entry else []
-    wins = list_visible_windows()
+    # Avoid fetching titles of unrelated apps (including Tk on the main UI thread).
+    classes = None
+    if alias_entry and alias_entry[0] == "calc.exe":
+        classes = {"applicationframewindow", "windows.ui.core.corewindow"}
+    elif alias_entry and alias_entry[0] == "notepad.exe":
+        classes = {"notepad"}
+    elif alias_entry and alias_entry[0] == "explorer.exe":
+        classes = {"cabinetwclass"}
+    wins = list_visible_windows(classes=classes) if classes else list_visible_windows()
     matched = []
     for w in wins:
         if str(w["hwnd"]) == t_low:
@@ -576,7 +591,7 @@ def focus_hwnd(hwnd: int) -> bool:
     if is_kill_switch_active():
         record_worker_ack()
         return False
-    if probe_desktop_state(include_ram=False).get("locked"):
+    if probe_desktop_state(include_ram=False, include_title=False).get("locked"):
         return False
     if not _user32.IsWindow(hwnd):
         return False
@@ -601,13 +616,24 @@ def focus_hwnd(hwnd: int) -> bool:
         if tgt_tid and tgt_tid != cur_tid:
             attached_tgt = bool(_user32.AttachThreadInput(cur_tid, tgt_tid, True))
         _user32.BringWindowToTop(hwnd)
-        ok = bool(_user32.SetForegroundWindow(hwnd))
-        return not is_kill_switch_active() and int(_user32.GetForegroundWindow() or 0) == int(hwnd)
+        _user32.SetForegroundWindow(hwnd)
     finally:
         if attached_tgt:
             _user32.AttachThreadInput(cur_tid, tgt_tid, False)
         if attached_fg:
             _user32.AttachThreadInput(cur_tid, fg_tid, False)
+
+    # A successful activation can arrive just after detaching the input queues.
+    # Observe the original request only. Never steal focus back from a third window.
+    deadline = time.monotonic() + 0.15
+    while not is_kill_switch_active():
+        current = int(_user32.GetForegroundWindow() or 0)
+        if current == int(hwnd):
+            return not is_kill_switch_active()
+        if (current not in (0, int(fg or 0)) or time.monotonic() >= deadline
+                or wait_kill_switch_ms(5)):
+            break
+    return False
 
 
 def _focused_document(auto, hwnd: int, limit: int):
@@ -871,6 +897,7 @@ def tool_app_control(
         # Event-driven 15ms polling until window becomes visible & ready
         deadline = time.perf_counter() + (timeout_ms / 1000.0)
         found = None
+        new_process = False
         while time.perf_counter() < deadline:
             if is_kill_switch_active():
                 return {"ok": False, "code": "ABORTED_BY_KILL_SWITCH", "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1)}
@@ -885,6 +912,7 @@ def tool_app_control(
                 if proc and found["pid"] == proc.pid and found["hwnd"] not in before:
                     try:
                         _owned_windows[found["hwnd"]] = psutil.Process(proc.pid)
+                        new_process = True
                     except psutil.Error:
                         pass
                 break
@@ -893,6 +921,7 @@ def tool_app_control(
 
         return {
             "ok": found is not None,
+            "new_process": new_process,
             "action": act,
             "target": target,
             "window": found,

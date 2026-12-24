@@ -71,6 +71,8 @@ _u32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
 _u32.GetWindow.restype = wintypes.HWND
 _u32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
 _u32.GetAncestor.restype = wintypes.HWND
+_u32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+_u32.FindWindowExW.restype = wintypes.HWND
 _u32.IsWindow.argtypes = [wintypes.HWND]
 _u32.IsWindow.restype = wintypes.BOOL
 _u32.IsWindowVisible.argtypes = [wintypes.HWND]
@@ -205,7 +207,31 @@ def session_is_unlocked(info: dict | None) -> bool:
                 and info.get("session_flags") == WTS_SESSIONSTATE_UNLOCK)
 
 
-def probe_desktop_state(include_ram: bool = True) -> dict[str, Any]:
+_LOCK_CLASSES = ("Windows.UI.Core.CoreWindow", "ApplicationFrameWindow", "ScreenSaverClass")
+
+
+def _lock_candidates(foreground: int):
+    """Filter by class in User32. Never cache a safety decision across input events."""
+    seen = set()
+    for name in _LOCK_CLASSES:
+        previous = None
+        while True:
+            ctypes.set_last_error(0)
+            handle = _u32.FindWindowExW(None, previous, name, None)
+            if not handle:
+                if ctypes.get_last_error() or (previous and not _u32.IsWindow(previous)):
+                    return None
+                break
+            if handle in seen or len(seen) >= 256:
+                return None
+            seen.add(handle)
+            previous = handle
+    if foreground:
+        seen.add(foreground)
+    return seen
+
+
+def probe_desktop_state(include_ram: bool = True, *, include_title: bool = True) -> dict[str, Any]:
     """Execute read-only Windows multi-probe for lockscreen, foreground, WTS session, and power."""
     with _probe_override_lock:
         override = _probe_override_fn
@@ -242,9 +268,12 @@ def probe_desktop_state(include_ram: bool = True) -> dict[str, Any]:
         cbuf = ctypes.create_unicode_buffer(128)
         _u32.GetClassNameW(wintypes.HWND(fg), cbuf, 128)
         fg_class = cbuf.value
-        tbuf = ctypes.create_unicode_buffer(256)
-        _u32.GetWindowTextW(wintypes.HWND(fg), tbuf, 256)
-        fg_title = tbuf.value
+        # Reading a same-process caption can synchronously wait on the UI thread.
+        # Character dispatch validates HWND, focus, process and lock state without reading captions.
+        if include_title:
+            tbuf = ctypes.create_unicode_buffer(256)
+            _u32.GetWindowTextW(wintypes.HWND(fg), tbuf, 256)
+            fg_title = tbuf.value
         fg_cloaked = _get_window_cloaked(fg)
         fg_visible = bool(_u32.IsWindowVisible(wintypes.HWND(fg)))
     # Only treat foreground lock/credential UI as active lock when actually visible & NOT DWM-cloaked
@@ -252,7 +281,7 @@ def probe_desktop_state(include_ram: bool = True) -> dict[str, Any]:
     if fg_proc.lower() in LOCK_PROCESS_NAMES and fg_visible and fg_cloaked <= 0:
         reasons.append(f"foreground_is_{fg_proc}")
 
-    # 4. EnumWindows check for LockApp.exe / LogonUI.exe visible & non-cloaked top-level windows
+    # 4. Inspect the same top-level classes and foreground on every probe.
     lock_windows: list[dict[str, Any]] = []
     EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -267,7 +296,7 @@ def probe_desktop_state(include_ram: bool = True) -> dict[str, Any]:
         _u32.GetClassNameW(wintypes.HWND(hi), cb, 64)
         cls = cb.value
         # Fast filter: Win11 LockApp/LogonUI are CoreWindow/ApplicationFrameWindow/LogonUI/Credential
-        if cls not in ("Windows.UI.Core.CoreWindow", "ApplicationFrameWindow", "ScreenSaverClass") and hi != fg:
+        if cls not in _LOCK_CLASSES and hi != fg:
             return True
         pid = wintypes.DWORD(0)
         _u32.GetWindowThreadProcessId(wintypes.HWND(hi), ctypes.byref(pid))
@@ -289,7 +318,14 @@ def probe_desktop_state(include_ram: bool = True) -> dict[str, Any]:
                 reasons.append(f"lock_window_active:{pn}:{hex(hi)}:cloaked={cloaked}")
         return True
 
-    _u32.EnumWindows(EnumProc(_cb), 0)
+    candidates = _lock_candidates(fg)
+    if candidates is None:
+        # A changing Z-order or a failed lookup must never mean "no lock".
+        if not _u32.EnumWindows(EnumProc(_cb), 0):
+            reasons.append("lock_window_scan_unconfirmed")
+    else:
+        for handle in candidates:
+            _cb(handle, 0)
 
     # 5. WTSQuerySessionInformationW(WTSSessionInfoEx) — 64-bit aligned WTSINFOEXW
     # Offset 0: DWORD Level, 4: pad, 8: ULONG SessionId, 12: DWORD SessionState, 16: LONG SessionFlags
@@ -347,6 +383,8 @@ def check_desktop_input_safe(
     expected_hwnd: int | None = None,
     require_foreground: bool = False,
     allow_same_process: bool = False,
+    *,
+    include_title: bool = True,
 ) -> DesktopGuardDecision:
     """Gate executed before sending desktop inputs.
 
@@ -354,7 +392,7 @@ def check_desktop_input_safe(
     - Blocks on uncertain focus when `require_foreground=True` and `fg_hwnd == 0` or foreground
       does not match `expected_hwnd` (or its owned dialogs/same-process popups when allowed).
     """
-    st = probe_desktop_state(include_ram=False)
+    st = probe_desktop_state(include_ram=False, include_title=include_title)
     if st.get("locked"):
         with _guard_stats_lock:
             _guard_stats["lockscreen_blocks"] += 1

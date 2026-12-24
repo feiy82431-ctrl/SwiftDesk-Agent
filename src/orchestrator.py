@@ -204,7 +204,7 @@ class SwiftDeskOrchestrator:
         if not on_step:
             return
         if stage in ("model_start", "tool", "l0_step"):
-            probe = probe_desktop_state(include_ram=False)
+            probe = probe_desktop_state(include_ram=False, include_title=stage != "l0_step")
         else:
             probe = {}
         payload = {
@@ -316,7 +316,7 @@ class SwiftDeskOrchestrator:
                 self._emit_step(on_step, "approval_granted", f"人工已授权继续：{risk.title_cn}")
 
         # 2. Runtime lockscreen check before ANY desktop action
-        d_guard = check_desktop_input_safe(require_foreground=False)
+        d_guard = check_desktop_input_safe(require_foreground=False, include_title=False)
         if not d_guard.allowed:
             self._emit_step(on_step, "lockscreen_blocked", f"检测到锁屏/安全桌面，停止所有输入：{d_guard.reason}")
             return TaskOutcome(

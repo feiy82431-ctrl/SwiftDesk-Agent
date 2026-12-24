@@ -1,0 +1,14 @@
+id: quick_edge
+name: 快速切换到Edge
+description: 仅切换到已打开的唯一窗口。存在多个匹配窗口时停止。
+sample_prompt: 切换到Edge
+match:
+  patterns:
+    - '(?:请\s*)?(?:帮我\s*)?(?P<verb>切换到|切回|切到|切换至|回到)\s*(?:Windows\s*)?(?:Edge)\s*[。！!]?'
+target_app:
+  process_name: msedge.exe
+  window_class: Chrome_WidgetWin_1
+steps:
+  - action: open_or_focus
+    target: Edge
+enabled: true

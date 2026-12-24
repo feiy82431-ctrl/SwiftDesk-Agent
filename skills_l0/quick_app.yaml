@@ -1,0 +1,14 @@
+id: quick_app
+name: 快速打开计算器
+description: 已有唯一窗口时优先切换，否则启动。存在多个匹配窗口时停止。
+sample_prompt: 打开计算器
+match:
+  patterns:
+    - '(?:请\s*)?(?:帮我\s*)?(?P<verb>打开|启动|切换到|切回|切到|切换至|回到)\s*(?:Windows\s*)?(?:计算器|Calculator)\s*[。！!]?'
+target_app:
+  process_name: CalculatorApp.exe
+  window_class: ApplicationFrameWindow
+steps:
+  - action: open_or_focus
+    target: 计算器
+enabled: true

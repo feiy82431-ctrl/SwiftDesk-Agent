@@ -10,6 +10,7 @@ from src.skills.verified_io import (expression_value, matches_document, matches_
                                     publish_new_text, sandbox_text)
 import yaml
 from src.skills.experience import revision
+from src.skills.spoken import calculator_prompt
 
 from src.common.dpi import enable_per_monitor_dpi_aware_v2
 from src.common.paths import SKILLS_L0_DIR
@@ -150,6 +151,7 @@ def _snapshot_keypad(win):
     client = comtypes.client.CreateObject(uia.CUIAutomation, interface=uia.IUIAutomation)
     request = client.CreateCacheRequest()
     request.AddProperty(uia.UIA_AutomationIdPropertyId)
+    request.AddPattern(uia.UIA_InvokePatternId)
     predicate = client.CreatePropertyCondition(uia.UIA_ControlTypePropertyId, uia.UIA_ButtonControlTypeId)
     items = win.Element.FindAllBuildCache(uia.TreeScope_Descendants, predicate, request)
     result = {}
@@ -159,7 +161,14 @@ def _snapshot_keypad(win):
         if key in CALC_CHAR_TO_AUTOMATION_ID.values() or key == "clearButton":
             if key in result:
                 raise RuntimeError("ambiguous_keypad")
-            result[key] = auto.Control(element=element)
+            control = auto.Control(element=element)
+            try:
+                raw = element.GetCachedPattern(uia.UIA_InvokePatternId)
+                if raw:
+                    control._sd_cached_invoke = auto.CreatePattern(uia.UIA_InvokePatternId, raw)
+            except Exception:
+                pass  # Fall back to GetCurrentPattern before dispatch.
+            result[key] = control
     return result
 
 
@@ -359,8 +368,51 @@ def _ensure_control_focused(win, ctrl, hwnd: int | None = None) -> tuple[bool, s
     return False, "editor_focus_not_verified"
 
 
+def _classic_blank_editor(win, info, new_process):
+    """Recognize only a new, owned, untitled classic Windows Notepad with one empty edit."""
+    import os
+    import psutil
+    from src.mcp.swiftdesk_core_mcp import _owned
+    if not new_process or not _owned(info) or info["pid"] != win.ProcessId:
+        return None
+    owner = psutil.Process(info["pid"])
+    if Path(owner.exe()) != Path(os.environ["SystemRoot"]) / "System32/notepad.exe":
+        return None
+    if win.NativeWindowHandle != info["hwnd"] or win.Name not in ("无标题 - 记事本", "Untitled - Notepad"):
+        raise RuntimeError("classic_document_not_new")
+    edits = [ctrl for ctrl in win.GetChildren() if ctrl.ClassName == "Edit"]
+    if len(edits) != 1 or edits[0].IsPassword or not matches_document(_read_control_text(edits[0]), ""):
+        raise RuntimeError("classic_editor_not_empty")
+    identity = tuple(edits[0].GetRuntimeId())
+    if not identity or not owner.is_running():
+        raise RuntimeError("classic_editor_identity_missing")
+    return identity
+
+
 def _selected_tab(win):
     import uiautomation as auto
+
+    if is_kill_switch_active():
+        return None
+    try:
+        import comtypes.client
+        from comtypes.gen import UIAutomationClient as uia
+        client = comtypes.client.CreateObject(uia.CUIAutomation, interface=uia.IUIAutomation)
+        cond = client.CreatePropertyCondition(uia.UIA_ControlTypePropertyId, uia.UIA_TabControlTypeId)
+        strip = win.Element.FindFirst(uia.TreeScope_Descendants, cond)
+        selection = auto.Control(element=strip).GetPattern(auto.PatternId.SelectionPattern) if strip else None
+        if selection:
+            selected = selection.GetSelection()
+            if len(selected) != 1 or is_kill_switch_active():
+                return None
+            node = selected[0]
+            item = node.GetPattern(auto.PatternId.SelectionItemPattern)
+            if node.ControlTypeName != "TabItemControl" or not item or not item.IsSelected:
+                return None
+            identity = tuple(node.GetRuntimeId())
+            return (identity, (node.Name or "").strip().casefold()) if identity else None
+    except Exception:
+        return None  # An unstable tab must be reacquired before any input.
 
     queue = [(win, 0)]
     while queue and not is_kill_switch_active():
@@ -481,6 +533,10 @@ class L0SkillEngine:
                 continue
             for pat in patterns:
                 m = pat.fullmatch(norm)
+                if not m and skill["id"] == "calc_expression":
+                    spoken = calculator_prompt(norm)
+                    if spoken != norm:
+                        m = pat.fullmatch(spoken)
                 if m:
                     slots = {k: (v if isinstance(v, str) else "") for k, v in m.groupdict().items() if v is not None}
                     return SkillMatch(
@@ -504,6 +560,23 @@ class L0SkillEngine:
     def execute_skill(self, match: SkillMatch, overall_t0: float | None = None) -> SkillExecutionResult:
         t0 = overall_t0 if overall_t0 is not None else time.perf_counter()
         skill = match.skill
+        if len(skill["steps"]) == 1 and skill["steps"][0].get("action") == "open_or_focus":
+            from src.skills.quick_app import activate
+            result = SkillExecutionResult(True, match.skill_id, False, match_ms=match.match_ms,
+                                          skill_revision=skill["_revision"])
+            if self.on_step:
+                self.on_step(1, "open_or_focus")
+            result.first_desktop_action_ms = round((time.perf_counter() - t0) * 1000, 2)
+            result.attempted_effects.append({"step": 1, "action": "open_or_focus"})
+            try:
+                result.extracted_result = activate(skill["steps"][0]["target"], match.slots["verb"], self.checkpoint)
+                result.success = True
+            except Exception as exc:
+                result.aborted, result.failed_step = True, 1
+                result.failure_reason = str(exc) if isinstance(exc, (ValueError, InterruptedError)) else "无法核实窗口"
+            result.exec_ms = result.first_desktop_action_done_ms = round((time.perf_counter() - t0) * 1000, 2)
+            result.step_logs.append(dict(step=1, action="open_or_focus", ok=result.success, ms=result.exec_ms))
+            return result
         ctx: dict[str, Any] = dict(match.slots)
         step_logs: list[dict[str, Any]] = []
         committed_side_effects: list[dict[str, Any]] = []
@@ -524,7 +597,7 @@ class L0SkillEngine:
         def invoke_once(control, anchor=None):
             from src.safety.kill_switch import check_before_business_uia_mutation, record_business_uia_mutation
             try:
-                pattern = control.GetPattern(auto.PatternId.InvokePattern)
+                pattern = getattr(control, "__dict__", {}).get("_sd_cached_invoke") or control.GetPattern(auto.PatternId.InvokePattern)
             except Exception:
                 pattern = None
             if not pattern and anchor:
@@ -593,6 +666,14 @@ class L0SkillEngine:
 
         with auto.UIAutomationInitializerInThread():
             for idx, raw_step in enumerate(skill.get("steps") or [], start=1):
+                if "classic_id" in ctx:
+                    if raw_step.get("action") == "send_keys" and raw_step.get("keys") == ["CTRL", "N"]:
+                        raw_step = {"action": "confirm_new_document"}
+                    elif raw_step.get("action") in ("input_chinese", "read_control"):
+                        edit_anchor = {"class_name": "Edit", "depth": 1}
+                        raw_step = dict(raw_step, anchor=edit_anchor)
+                        if raw_step.get("post_assert"):
+                            raw_step["post_assert"] = dict(raw_step["post_assert"], anchor=edit_anchor)
                 if self.on_step:
                     self.on_step(idx, raw_step["action"])
                 if stopped():
@@ -604,7 +685,7 @@ class L0SkillEngine:
                     )
 
                 # Runtime lockscreen guard before every step (never send input to lockscreen!)
-                guard = check_desktop_input_safe(require_foreground=False)
+                guard = check_desktop_input_safe(require_foreground=False, include_title=False)
                 if not guard.allowed:
                     return _make_result(
                         success=False,
@@ -708,6 +789,10 @@ class L0SkillEngine:
                         ok = bool(ok and active_win)
                         if ok:
                             windows[target_app_meta["process_name"]] = ctx["last_hwnd"]
+                            if match.skill_id == "notepad_chinese_input":
+                                classic = _classic_blank_editor(active_win, win_info, res.get("new_process"))
+                                if classic:
+                                    ctx["classic_id"] = classic
 
                     elif action == "focus_window":
                         target_app = step.get("target_app") or skill.get("target_app") or {}
@@ -777,6 +862,12 @@ class L0SkillEngine:
                         ctx["calculated"] = expr
                         detail = f"buttons={len(buttons)}"
 
+                    elif action == "confirm_new_document" and "classic_id" in ctx:
+                        require_target()
+                        if _classic_blank_editor(active_win, win_info, res.get("new_process")) != ctx["classic_id"]:
+                            raise RuntimeError("classic_editor_changed")
+                        detail = "fresh_empty_document_verified"
+
                     elif action == "input_chinese":
                         identity = None
                         if step.get("anchor"):
@@ -788,6 +879,8 @@ class L0SkillEngine:
                             if not focused:
                                 raise RuntimeError(why)
                             identity = tuple(ctrl.GetRuntimeId())
+                            if "classic_id" in ctx and identity != ctx["classic_id"]:
+                                raise RuntimeError("classic_editor_changed")
                             ctx["editor_id"] = identity
                             if "new_tab" in ctx and (_selected_tab(active_win) or (None,))[0] != ctx["new_tab"]:
                                 raise RuntimeError("tab_changed")
@@ -852,6 +945,11 @@ class L0SkillEngine:
                             while True:
                                 require_target()
                                 val = _read_control_text(ctrl)
+                                if "classic_id" in ctx:
+                                    if (tuple(ctrl.GetRuntimeId()) != ctx["classic_id"]
+                                            or not matches_document(val, ctx["verified_text"])):
+                                        raise RuntimeError("classic_document_changed")
+                                    require_target()
                                 if step.get("save_as") == "calc_result":
                                     number = re.search(r"(?<![\d.,])-?\d[\d,.]*\s*$", val.replace("−", "-"))
                                     if number and matches_result(number[0], ctx["calculated"]):

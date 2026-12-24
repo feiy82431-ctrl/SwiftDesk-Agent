@@ -1,4 +1,4 @@
-# SwiftDesk Agent · v0.2.0-rc.1
+# SwiftDesk Agent · v0.2.0-rc.2
 
 面向简体中文 Windows 11 的桌面助手。按 **Ctrl+Alt+Space** 唤出命令窗，输入任务并查看步骤、目标应用和最近一次调用前的额度。**Ctrl+Alt+Esc** 急停，默认也可用 F12。建议在空白测试桌面先验证快捷键。
 
@@ -13,6 +13,12 @@
 ```
 
 多个 Python 版本并存时可在安装命令后追加 `-Python 'D:\Python312\python.exe'`。安装脚本在项目里创建虚拟环境、缓存目录和本机配置，依赖从 PyPI 安装。移动项目后需重新建立虚拟环境，检查模板后用 `scripts\configure.py --refresh` 更新路径。发行包没有另外打包 Python 或第三方程序。
+
+## 语音输入与快速操作
+
+在「命令执行」页点击 **语音 F8**，或按一下 **F8**，看到「正在听」后说一句话。停顿后会自动填入文字。核对后按回车执行，按 Esc 可取消听写。仍可直接打字。听写使用本机微软简体中文识别器，无需模型订阅。文字提交后，未匹配本地技能的普通任务可能发往云端。
+
+保持「L0 本地优先」开启，试试「打开计算器」「算一下四十三乘以十七加六」「打开记事本输入会议安排」「切换到 Excel」。同一应用有多个窗口时需手动选择。详见[支持范围与响应时间实测](docs/voice_speed.md)。
 
 ## 先用本地技能
 
@@ -56,7 +62,8 @@
 .\.venv\Scripts\python.exe -B scripts\measure_models.py --live --settings-pairs
 ```
 
-- [实测记录与未验证项目](VALIDATION.md)
+- [RC2 听写与桌面速度实测](docs/voice_speed.md)
+- [RC1 实测记录与未验证项目](VALIDATION.md)
 - [候选版本说明](RELEASE_NOTES.md)
 - [第三方组件](THIRD_PARTY.md)与 [MIT 许可](LICENSE)
 

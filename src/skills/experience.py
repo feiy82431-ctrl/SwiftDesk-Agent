@@ -22,7 +22,8 @@ def quality(history, version):
 
 # The only strings permitted in stored action traces. User-provided YAML can contain arbitrary keys.
 ACTIONS = {
-    "launch_app": "启动应用", "focus_window": "确认前台窗口", "calc_enter_expression": "执行计算",
+    "confirm_new_document": "核对新建空白文档",
+    "open_or_focus": "打开或切换应用", "launch_app": "启动应用", "focus_window": "确认前台窗口", "calc_enter_expression": "执行计算",
     "read_control": "核对控件读数", "send_keys": "执行快捷键", "input_chinese": "输入并验证文本",
     "save_notepad_file": "核对并保存副本", "inventory": "检查文件", "pdf": "核对页数",
     "archive": "分类归档", "report": "生成并回读报告", "verify": "复核源文件",

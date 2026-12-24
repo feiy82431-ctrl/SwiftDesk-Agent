@@ -1,0 +1,14 @@
+id: quick_excel
+name: 快速切换到Excel
+description: 仅切换到已打开的唯一窗口。存在多个匹配窗口时停止。
+sample_prompt: 切换到Excel
+match:
+  patterns:
+    - '(?:请\s*)?(?:帮我\s*)?(?P<verb>切换到|切回|切到|切换至|回到)\s*(?:Windows\s*)?(?:Excel)\s*[。！!]?'
+target_app:
+  process_name: EXCEL.EXE
+  window_class: XLMAIN
+steps:
+  - action: open_or_focus
+    target: Excel
+enabled: true

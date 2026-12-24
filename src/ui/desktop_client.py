@@ -43,6 +43,7 @@ from src.skills.skill_draft import (
     save_validated_skill_draft,
     validate_skill_draft_yaml,
 )
+from src.ui import voice_input
 from src.ui.private_runtime import single_client, private_json
 from src.ui.hotkeys import PRESET_DEFS, RuntimeHotkeyManager
 from src.ui.win32_tray import Win32TrayIcon
@@ -91,6 +92,7 @@ class SwiftDeskRuntimeController:
         self.history_file = history_file or HISTORY_FILE
         self._lock = threading.RLock()
         self._closed = False
+        self._voice_stop: threading.Event | None = None
         self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
 
         self.approval = ApprovalCoordinator(prompt_handler=self._handle_approval_request, default_timeout_s=25.0)
@@ -168,6 +170,8 @@ class SwiftDeskRuntimeController:
         with self._lock:
             if not is_kill_switch_active() or self._closed:
                 return
+            if self._voice_stop:
+                self._voice_stop.set()
             self.orchestrator._cancel_ev.set()
             self.orchestrator.resume()
             if self._state == "idle":
@@ -441,6 +445,8 @@ class SwiftDeskRuntimeController:
         if not p:
             return {"ok": False, "error": "empty_prompt"}
         with self._lock:
+            if self._voice_stop:
+                return {"ok": False, "error": "voice_input_active"}
             if self._state != "idle" or self._pending_approval or (self._worker_thread and self._worker_thread.is_alive()):
                 return {"ok": False, "error": "task_already_running", "current_task_id": self._current_task_id}
             if self._closed or not self.orchestrator.ready_for_task():
@@ -581,6 +587,8 @@ class SwiftDeskRuntimeController:
     def cancel(self) -> dict[str, Any]:
         with self._approval_lock:
             with self._lock:
+                if self._voice_stop:
+                    self._voice_stop.set()
                 if self._task_started_at is not None and self._state not in ("idle", "blocked", "cancelling"):
                     self._state = "cancelling"
                     self.orchestrator.cancel_current()
@@ -1016,6 +1024,17 @@ class SwiftDeskOverlayApp:
             bd=0, padx=16, pady=6, cursor="hand2",
         )
         self.run_btn.pack(side="right")
+        self.voice_btn = tk.Button(
+            inp_frame, text="语音 F8", command=self._toggle_voice,
+            bg=COLORS["surface_alt"], fg=COLORS["accent"], font=("Microsoft YaHei UI", 9, "bold"),
+            bd=0, padx=10, pady=6, cursor="hand2",
+        )
+        self.voice_btn.pack(side="right", padx=(0, 6))
+        self.root.bind("<KeyRelease-F8>", lambda _e: self._toggle_voice())
+        self.root.bind("<Escape>", lambda _e: self._cancel_voice())
+        self.root.bind("<Unmap>", lambda e: self._cancel_voice() if e.widget == self.root else None)
+        self.notebook.bind("<<NotebookTabChanged>>", lambda _e: self._cancel_voice())
+
 
         ctrl_bar = tk.Frame(t, bg=COLORS["bg"], padx=8, pady=2)
         ctrl_bar.pack(fill="x")
@@ -1145,7 +1164,101 @@ class SwiftDeskOverlayApp:
         self.step_text.see("end")
         self.step_text.configure(state="disabled")
 
+    def _cancel_voice(self):
+        stop = self.controller._voice_stop
+        if stop:
+            stop.set()
+            self.progress.set("正在停止听写…")
+
+    def _voice_visible(self):
+        return (not self._closing and self.root.state() in ("normal", "zoomed")
+                and self.notebook.select() == str(self.tab_exec))
+
+    def _toggle_voice(self):
+        ctrl = self.controller
+        if ctrl._voice_stop:
+            self._cancel_voice()
+            return
+        if not self._voice_visible():
+            return
+        hwnd = voice_input.root_hwnd(self.root.winfo_id())
+        reason = voice_input.guard(hwnd)
+        if reason:
+            self.progress.set(reason)
+            return
+        with ctrl._lock:
+            if ctrl._closed or ctrl._state != "idle" or not ctrl.orchestrator.ready_for_task():
+                self.progress.set("请在任务结束、急停复位后开始听写")
+                return
+            stop = ctrl._voice_stop = threading.Event()
+        entry = self.prompt_entry
+        original = entry.get()
+        if entry.selection_present():
+            start, end = entry.index("sel.first"), entry.index("sel.last")
+        elif original and original == ctrl._current_prompt:
+            start, end = 0, entry.index("end")
+        else:
+            start = end = entry.index("insert")
+        self._voice_draft = (hwnd, original, start, end)
+        self.run_btn.configure(state="disabled")
+        self.voice_btn.configure(text="取消", fg=COLORS["warn"])
+        self.progress.set("正在准备本地中文听写，请稍候…")
+
+        def blocked():
+            if ctrl._closed or ctrl._state != "idle" or not ctrl.orchestrator.guard_ready():
+                return "当前状态不允许听写"
+            return voice_input.guard(hwnd)
+
+        def worker():
+            def ready():
+                ctrl._ui_queue.put(("voice_ready", stop))
+            text, error = voice_input.listen(stop, blocked, ready)
+            ctrl._ui_queue.put(("voice_done", (stop, text, error)))
+
+        try:
+            threading.Thread(target=worker, daemon=True, name="SwiftDeskVoice").start()
+        except RuntimeError:
+            self._finish_voice(stop, "", "无法启动听写")
+
+    def _finish_voice(self, stop, text, error):
+        ctrl = self.controller
+        with ctrl._lock:
+            if ctrl._voice_stop is not stop:
+                return
+            ctrl._voice_stop = None
+            self.run_btn.configure(state="normal")
+            self.voice_btn.configure(text="语音 F8", fg=COLORS["accent"])
+            hwnd, original, start, end = self._voice_draft
+            self._voice_draft = None
+            if ctrl._closed or ctrl._state != "idle":
+                return
+            if stop.is_set() or not self._voice_visible() or voice_input.guard(hwnd):
+                self.progress.set("听写已取消，未提交指令")
+                return
+            entry = self.prompt_entry
+            if entry.get() != original:
+                self.progress.set("输入框内容有变化，已保留键盘输入")
+                return
+            if error or not text:
+                self.progress.set(error or "没有听清，请重试")
+                return
+            entry.delete(start, end)
+            entry.insert(start, text)
+            entry.icursor(start + len(text.encode("utf-16-le")) // 2)
+            if end == len(original):
+                entry.xview_moveto(1.0)
+            entry.focus_set()
+            draft = entry.get().strip()
+            if self.l0_var.get() and ctrl.orchestrator.l0.match(draft):
+                self.progress.set("已匹配本地技能，请核对后按回车执行")
+            elif "办公沙盒" in draft:
+                self.progress.set("办公沙盒仅允许本地执行，请核对后按回车")
+            else:
+                self.progress.set("此指令将尝试调用云端，请核对内容后再执行")
+
     def _on_submit(self) -> None:
+        if self.controller._voice_stop:
+            return
         p = self.prompt_entry.get().strip()
         if not p:
             return
@@ -1168,6 +1281,9 @@ class SwiftDeskOverlayApp:
             self.status_badge.configure(text="● 等待安全暂停点", fg=COLORS["warn"])
 
     def _on_cancel(self) -> None:
+        if self.controller._voice_stop:
+            self._cancel_voice()
+            return
         if self.controller._state == "blocked":
             result = self.controller.reset_kill_switch_state()
             self.status_badge.configure(text="● 就绪" if result["ok"] else "● 仍在等待释放", fg=COLORS["warn"])
@@ -1374,6 +1490,7 @@ class SwiftDeskOverlayApp:
         self.prompt_entry.focus_force()
 
     def _hide_to_tray(self) -> None:
+        self._cancel_voice()
         if self.tray and self.tray.active:
             self.root.withdraw()
         else:
@@ -1386,6 +1503,7 @@ class SwiftDeskOverlayApp:
             self._hide_to_tray()
 
     def _open_approval_modal(self, payload: dict[str, Any]) -> None:
+        self._cancel_voice()
         self._show_overlay()
         if self._active_modal and self._active_modal.winfo_exists():
             try:
@@ -1464,7 +1582,12 @@ class SwiftDeskOverlayApp:
                 kind, payload = self.controller._ui_queue.get_nowait()
                 if kind in ("step", "task_done") and payload.get("task_id") != self.controller._current_task_id:
                     continue
-                if kind == "step":
+                if kind == "voice_ready":
+                    if payload is self.controller._voice_stop and not payload.is_set():
+                        self.progress.set("● 正在听，请说一句指令，停顿后自动转成文字。Esc 取消")
+                elif kind == "voice_done":
+                    self._finish_voice(*payload)
+                elif kind == "step":
                     if payload.get("stage") == "quota":
                         q = payload["remaining"]
                         label = (f"调用前余量   5 小时 {q['gemini_5h']:.2%}   本周 {q['gemini_weekly']:.2%}")
@@ -1595,6 +1718,7 @@ class SwiftDeskOverlayApp:
         if self._closing:
             return
         self._closing = True
+        self._cancel_voice()
         self._remove_runtime_ipc_file()
         if self.ready_file:
             ready = Path(self.ready_file)
