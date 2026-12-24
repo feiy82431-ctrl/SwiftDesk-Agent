@@ -1,0 +1,40 @@
+id: notepad_chinese_input
+name: 记事本中文安全输入
+description: 启动或聚焦记事本，新建空白标签页并使用防 IME 吞字机制输入中文段落，完成 UIA 读回校验。
+match:
+  patterns:
+    - '(?:请\s*)?(?:打开\s*)?记事本[，,\s]*并?(?:输入|写入)(?:以下中文(?:段落|内容)?)?[：:]\s*[「“"](?P<text>[^」”"]+)[」”"]\s*。?'
+target_app:
+  process_name: Notepad.exe
+  window_class: Notepad
+steps:
+  - action: launch_app
+    target: 记事本
+    timeout_ms: 5000
+  - action: focus_window
+    timeout_s: 3.0
+  - action: send_keys
+    keys: [CTRL, N]
+    wait_anchor:
+      class_name: RichEditD2DPT
+      depth: 8
+    wait_ms: 200
+  - action: input_chinese
+    text: "{text}"
+    strategy: auto
+    clear_existing: true
+    verify: true
+    anchor:
+      class_name: RichEditD2DPT
+      depth: 8
+    post_assert:
+      type: control_contains
+      anchor:
+        class_name: RichEditD2DPT
+        depth: 8
+      expected: "{text}"
+  - action: read_control
+    anchor:
+      class_name: RichEditD2DPT
+      depth: 8
+    save_as: notepad_text

@@ -1,0 +1,42 @@
+{
+  "mcpServers": {
+    "sd_hcu": {
+      "command": "@ROOT@/.venv/Scripts/python.exe",
+      "args": [
+        "-B",
+        "@ROOT@/src/mcp/hcu_guard.py"
+      ],
+      "timeoutSeconds": 90,
+      "tools": {
+        "AX": {
+          "eager": true
+        },
+        "GUI": {
+          "eager": true
+        }
+      },
+      "env": {
+        "SWIFTDESK_MANAGED": "1"
+      }
+    },
+    "sd_core": {
+      "command": "@ROOT@/.venv/Scripts/python.exe",
+      "args": [
+        "-B",
+        "@ROOT@/src/mcp/swiftdesk_core_mcp.py"
+      ],
+      "timeoutSeconds": 60,
+      "tools": {
+        "input_chinese_text": {
+          "eager": true
+        },
+        "app_control": {
+          "eager": true
+        }
+      },
+      "env": {
+        "SWIFTDESK_MANAGED": "1"
+      }
+    }
+  }
+}

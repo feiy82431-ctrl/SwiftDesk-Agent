@@ -1,0 +1,17 @@
+{
+  "swiftdesk-security-and-benchmark-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_.*|run_command|read_file|view_file|write_to_file|write_file|replace_file_content|multi_replace_file_content|edit_file|sed_file|open_browser_url|search_web|read_url_content|browser_.*|invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@ROOT_NATIVE@\\.venv\\Scripts\\python.exe -S -I @ROOT_NATIVE@\\.agents\\hooks\\pre_tool_guard.py",
+            "timeout": 35
+          }
+        ]
+      }
+    ]
+  }
+}

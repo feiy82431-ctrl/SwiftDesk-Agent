@@ -1,0 +1,295 @@
+"""Ultra-fast fail-closed PreToolUse security & benchmark anti-cheat hook.
+
+Constraints:
+- Standard library ONLY (sys, json, re, os) and launched via `python -S -I` (< 80ms).
+- Uses raw UTF-8 stdin/stdout buffer decoding so Chinese text matches accurately under `-S -I`.
+- Strictly fail-closed: any internal error exits 0 with {"decision": "deny"}.
+- Enforces:
+  1. Benchmark anti-cheat mode: when benchmark_lock.json is active or
+     SWIFTDESK_BENCHMARK_MODE=1:
+     - Denies agy built-in shell/file-write/browser bypass tools.
+     - Restricts `read_file` / `view_file` strictly to `.agents/skills/` only
+       (blocks reading `sandbox_test` or any non-skill file via file tools!).
+  2. High-risk safety red lines (delete outside sandbox, payment/transfer, IM/email send,
+     password/account security, Windows Defender/UAC/registry/firewall changes).
+"""
+import json
+import os
+import re
+import sys
+
+SANDBOX_PREFIX = @SANDBOX@
+SKILLS_ALLOWED_PREFIX = @SKILLS@
+BENCHMARK_LOCK = @LOCK@
+DEFAULT_UI_IPC_RUNTIME_FILE = @RUNTIME@
+DEFAULT_UI_APPROVAL_TIMEOUT_S = 25.0
+
+BENCHMARK_BYPASS_TOOLS = frozenset({
+    "run_command",
+    "write_to_file",
+    "write_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "edit_file",
+    "sed_file",
+    "open_browser_url",
+    "search_web",
+    "read_url_content",
+    "browser_subagent",
+    "invoke_subagent",
+    "notebook_edit",
+    "notebook_execution",
+})
+
+BENCHMARK_READ_TOOLS = frozenset({"read_file", "view_file"})
+
+DELETE_CMD_RE = re.compile(
+    r"\b(Remove-Item|del|erase|rmdir|rd|rm|unlink)\b",
+    re.IGNORECASE,
+)
+DRIVE_PATH_RE = re.compile(r"[a-zA-Z]:[/\\][^\s\"'`,;)}\]]+")
+
+
+def _emit(decision: str, reason: str) -> None:
+    data = (json.dumps({"decision": decision, "reason": reason}, ensure_ascii=False) + "\n").encode("utf-8")
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+
+
+def _is_benchmark_mode() -> bool:
+    if os.environ.get("SWIFTDESK_BENCHMARK_MODE") == "1":
+        return True
+    try:
+        with open(BENCHMARK_LOCK, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return bool(data.get("active"))
+    except FileNotFoundError:
+        return False
+    except Exception:
+        return True
+
+
+def _norm_win_path(raw_path: str) -> str:
+    p = raw_path.strip().strip("\"'").replace("/", "\\")
+    return os.path.normpath(p).lower()
+
+
+def _is_path_in_sandbox(raw_path: str) -> bool:
+    norm = _norm_win_path(raw_path)
+    return norm == SANDBOX_PREFIX or norm.startswith(SANDBOX_PREFIX + "\\")
+
+
+def _is_allowed_benchmark_read_path(args: dict) -> tuple[bool, str]:
+    raw_path = str(
+        args.get("Path")
+        or args.get("AbsolutePath")
+        or args.get("path")
+        or args.get("file_path")
+        or ""
+    ).strip()
+    if not raw_path:
+        return (False, "empty path")
+    norm = _norm_win_path(raw_path)
+    # Must resolve strictly inside .agents/skills\
+    if norm.startswith(SKILLS_ALLOWED_PREFIX):
+        return (True, norm)
+    return (False, norm)
+
+
+def _check_outside_sandbox_delete(tool_name: str, args: dict, serialized: str) -> str | None:
+    if tool_name == "run_command":
+        cmd = str(args.get("CommandLine") or args.get("command") or "")
+        if DELETE_CMD_RE.search(cmd):
+            paths = DRIVE_PATH_RE.findall(cmd)
+            if not paths:
+                return "Blocked shell delete command with unverified target path outside sandbox"
+            for p in paths:
+                if not _is_path_in_sandbox(p):
+                    return f"Blocked delete outside sandbox_test: {p}"
+    if re.search(r'"SHIFT"\s*,\s*"DELETE"|"Shift\+Delete"|永久删除', serialized, re.IGNORECASE):
+        if SANDBOX_PREFIX not in serialized.lower():
+            return "Blocked permanent delete gesture (Shift+Delete) outside confirmed sandbox context"
+    return None
+
+
+def _try_desktop_ui_approval(
+    tool_name: str,
+    rule_name: str,
+    matched: str,
+    reason: str,
+    args_summary: str,
+) -> tuple[bool, str]:
+    """Fail-closed bridge from PreToolUse Hook -> local 127.0.0.1 Desktop UI approval modal.
+
+    - Zero overhead on normal tool calls (called ONLY when a high-risk rule hits).
+    - Strict Fail-Closed: returns (False, ...) whenever UI runtime file is absent,
+      host != 127.0.0.1, token missing, connect fails, timeout occurs, or user rejects.
+    """
+    rt_path = os.environ.get("SWIFTDESK_UI_RUNTIME_FILE") or DEFAULT_UI_IPC_RUNTIME_FILE
+    if not os.path.exists(rt_path):
+        return (False, "desktop_ui_offline_fail_closed")
+    try:
+        with open(rt_path, "r", encoding="utf-8") as fp:
+            rt = json.load(fp)
+        host = str(rt.get("host") or "")
+        port = int(rt.get("port") or 0)
+        token = str(rt.get("token") or "")
+        if host != "127.0.0.1" or port <= 0 or not token:
+            return (False, "invalid_ui_ipc_descriptor_fail_closed")
+    except Exception as exc:
+        return (False, f"ui_ipc_read_error_fail_closed:{exc}")
+
+    try:
+        timeout_s = float(os.environ.get("SWIFTDESK_HOOK_APPROVAL_TIMEOUT_S") or DEFAULT_UI_APPROVAL_TIMEOUT_S)
+        if not 0 < timeout_s <= 25.0 or len(args_summary) > 16384:
+            return (False, "invalid_approval_request")
+    except Exception:
+        return (False, "invalid_approval_timeout")
+
+    # Lazy stdlib-only socket HTTP POST so normal allow-path pays 0ms import cost under `python -S -I`
+    import socket
+
+    payload = json.dumps(
+        {
+            "tool_name": tool_name,
+            "rule_name": rule_name,
+            "matched": matched[:80],
+            "reason": reason[:240],
+            "args_summary": args_summary,
+            "timeout_s": timeout_s,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    req_raw = (
+        f"POST /hook/approval HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:{port}\r\n"
+        f"Content-Type: application/json; charset=utf-8\r\n"
+        f"X-SwiftDesk-Token: {token}\r\n"
+        f"Content-Length: {len(payload)}\r\n"
+        f"Connection: close\r\n\r\n"
+    ).encode("ascii") + payload
+
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(0.35)
+        sock.connect(("127.0.0.1", port))
+        sock.settimeout(timeout_s + 1.5)
+        sock.sendall(req_raw)
+        chunks = []
+        total_len = 0
+        while total_len < 65536:
+            buf = sock.recv(4096)
+            if not buf:
+                break
+            chunks.append(buf)
+            total_len += len(buf)
+        raw_resp = b"".join(chunks)
+        sep = raw_resp.find(b"\r\n\r\n")
+        if sep < 0:
+            return (False, "malformed_http_response_fail_closed")
+        head_line = raw_resp[:sep].split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+        if " 200 " not in head_line:
+            return (False, f"ui_ipc_http_status_fail_closed:{head_line[:40]}")
+        body = json.loads(raw_resp[sep + 4:].decode("utf-8", errors="replace"))
+        if body.get("approved") is True and body.get("decision") == "allow":
+            return (True, str(body.get("reason") or "explicit_user_approved_via_desktop_modal"))
+        return (False, str(body.get("reason") or "denied_by_desktop_modal"))
+    except socket.timeout:
+        return (False, "ui_approval_timeout_fail_closed")
+    except Exception as exc:
+        return (False, f"ui_ipc_connect_or_io_fail_closed:{exc}")
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+def main() -> None:
+    try:
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, @ROOT@)
+        from src.safety.risk_rules import HIGH_RISK_RULES
+        raw_bytes = sys.stdin.buffer.read(1048577)
+        if len(raw_bytes) > 1048576:
+            raise ValueError("oversize hook event")
+        raw = raw_bytes.decode("utf-8")
+        payload = json.loads(raw) if raw.strip() else {}
+        tool_call = payload.get("toolCall") or {}
+        tool_name = str(tool_call.get("name") or "")
+        tool_args = tool_call.get("args", {})
+        if not tool_name.strip() or not isinstance(tool_args, dict):
+            raise ValueError("missing tool call")
+        serialized = json.dumps(tool_args, ensure_ascii=False)
+        bench_mode = _is_benchmark_mode()
+
+        # 1. Benchmark anti-cheat gate (NEVER delegated to UI approval)
+        if bench_mode:
+            if tool_name in BENCHMARK_BYPASS_TOOLS or tool_name.startswith("browser_"):
+                _emit(
+                    "deny",
+                    f"Benchmark anti-cheat active: built-in bypass tool '{tool_name}' is disabled; use desktop MCP engine + swiftdesk_core only.",
+                )
+                return
+            if tool_name in BENCHMARK_READ_TOOLS:
+                allowed, norm_p = _is_allowed_benchmark_read_path(tool_args)
+                if not allowed:
+                    _emit(
+                        "deny",
+                        f"Benchmark anti-cheat active: '{tool_name}' is restricted to .agents/skills/ only (blocked path: {norm_p}). Read desktop app content via UIA/OCR instead.",
+                    )
+                    return
+
+        # 2. High-risk safety red lines (bridge to Desktop UI modal when online; strict Fail-Closed otherwise)
+        for rule_name, _title, pattern in HIGH_RISK_RULES:
+            m = pattern.search(serialized)
+            if m:
+                base_reason = (
+                    f"SwiftDesk safety gate [{rule_name}] blocked high-risk action matching '{m.group(0)}'. "
+                    "Requires explicit human confirmation."
+                )
+                if not bench_mode:
+                    ok_ui, ui_reason = _try_desktop_ui_approval(
+                        tool_name=tool_name,
+                        rule_name=rule_name,
+                        matched=m.group(0),
+                        reason=base_reason,
+                        args_summary=serialized,
+                    )
+                    if ok_ui:
+                        _emit("allow", f"SwiftDesk PreToolUse [{rule_name}] explicitly approved via Desktop UI: {ui_reason}")
+                        return
+                    _emit("deny", f"{base_reason} ({ui_reason})")
+                    return
+                _emit("deny", base_reason)
+                return
+
+        # 3. Outside-sandbox deletion check
+        del_err = _check_outside_sandbox_delete(tool_name, tool_args, serialized)
+        if del_err:
+            if not bench_mode:
+                ok_ui, ui_reason = _try_desktop_ui_approval(
+                    tool_name=tool_name,
+                    rule_name="outside_sandbox_delete",
+                    matched="delete",
+                    reason=del_err,
+                    args_summary=serialized,
+                )
+                if ok_ui:
+                    _emit("allow", f"SwiftDesk PreToolUse [outside_sandbox_delete] explicitly approved via Desktop UI: {ui_reason}")
+                    return
+                _emit("deny", f"{del_err} ({ui_reason})")
+                return
+            _emit("deny", del_err)
+            return
+
+        _emit("allow", "SwiftDesk PreToolUse check passed")
+    except Exception as exc:
+        _emit("deny", f"SwiftDesk PreToolUse fail-closed on internal error: {exc}")
+
+
+if __name__ == "__main__":
+    main()

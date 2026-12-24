@@ -1,0 +1,31 @@
+id: calc_expression
+name: Windows 计算器四则运算
+description: 通过 Windows 计算器 UIA AutomationId 锚点执行多步四则运算并校验结果。
+match:
+  patterns:
+    - '(?:请\s*)?(?:打开\s*)?(?:Windows\s*)?计算器[，,\s]*(?:并)?(?:计算|算一下|运算)\s*[：:]?\s*(?P<expr>[0-9]+(?:\.[0-9]+)?(?:[ \t]*[+\-*/×÷][ \t]*[0-9]+(?:\.[0-9]+)?)+)(?:[，,]\s*核对计算器显示结果并返回最终数值)?\s*。?'
+target_app:
+  process_name: CalculatorApp.exe
+  window_class: ApplicationFrameWindow
+  title_contains: 计算器
+steps:
+- action: launch_app
+  target: 计算器
+  title_contains: 计算器
+  timeout_ms: 5000
+- action: focus_window
+  timeout_s: 3.0
+- action: calc_enter_expression
+  expression: '{expr}'
+- action: read_control
+  anchor:
+    automation_id: CalculatorResults
+    depth: 8
+  extract_regex: (-?[0-9][0-9,\.]*)
+  save_as: calc_result
+  post_assert:
+    type: control_non_empty
+    anchor:
+      automation_id: CalculatorResults
+      depth: 8
+enabled: true

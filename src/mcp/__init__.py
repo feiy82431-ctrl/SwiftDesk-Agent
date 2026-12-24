@@ -1,0 +1,1 @@
+"""SwiftDesk Core MCP server."""

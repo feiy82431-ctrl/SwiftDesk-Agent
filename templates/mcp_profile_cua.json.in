@@ -1,0 +1,41 @@
+{
+  "mcpServers": {
+    "cua_driver": {
+      "command": "@ROOT@/bin/cua-driver/cua-driver-rs-0.85.0-windows-x86_64/cua-driver.exe",
+      "args": ["mcp", "--foreground", "--direct"],
+      "env": {
+        "CUA_DRIVER_RS_HOME": "@ROOT@/bin/cua-driver/home",
+        "CUA_DRIVER_POLICY_FILE": "@ROOT@/config/cua_driver_policy.yaml"
+      },
+      "timeoutSeconds": 90,
+      "disabledTools": ["recording"],
+      "tools": {
+        "apps": {
+          "eager": true
+        },
+        "computer": {
+          "eager": true
+        },
+        "browser": {
+          "eager": true
+        }
+      }
+    },
+    "swiftdesk_core": {
+      "command": "@ROOT@/.venv/Scripts/python.exe",
+      "args": ["@ROOT@/src/mcp/swiftdesk_core_mcp.py"],
+      "timeoutSeconds": 60,
+      "tools": {
+        "input_chinese_text": {
+          "eager": true
+        },
+        "app_control": {
+          "eager": true
+        },
+        "capture_region_fast": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

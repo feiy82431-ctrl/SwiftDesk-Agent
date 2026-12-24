@@ -1,0 +1,19 @@
+{
+  "useG1Credits": false,
+  "agentMode": "",
+  "toolPermission": "request-review",
+  "permissions": {
+    "allow": [
+      "mcp(sd_hcu/AX)",
+      "mcp(sd_hcu/GUI)",
+      "mcp(sd_core/app_control)",
+      "mcp(sd_core/input_chinese_text)"
+    ],
+    "deny": [
+      "command(*)",
+      "write_file(*)",
+      "execute_url(*)",
+      "read_url(*)"
+    ]
+  }
+}

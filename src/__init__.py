@@ -1,0 +1,1 @@
+"""SwiftDesk Agent package."""

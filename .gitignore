@@ -1,0 +1,24 @@
+# Isolation, caches, binaries, third-party checkouts, and runtime/benchmark logs
+.venv/
+.cache/
+bin/
+third_party/
+sandbox_test/
+logs/
+__pycache__/
+*.pyc
+*.pyo
+*.tmp
+config/benchmark_lock.json
+config/suspended_processes.json
+config/ui_ipc_runtime.json
+
+.agents/
+config/desktop_runtime/
+config/mcp_profile_*.json
+.pytest_cache/
+*.log
+*.zip
+*.env
+dist/
+build/

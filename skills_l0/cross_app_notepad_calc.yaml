@@ -1,0 +1,70 @@
+id: cross_app_notepad_calc
+name: 跨应用记事本读取-计算器运算-回写保存
+description: 在记事本打开沙盒文件并通过 UIA 读取算式，在 Windows 计算器中通过 UIA 完成运算，将结果写回记事本并保存到沙盒目录。
+match:
+  patterns:
+    - '从记事本文件\s*(?P<src_file>D:\\[^，。\r\n]+?\.txt)\s*读取算式[，,\s]*用计算器计算结果后写回记事本并保存至\s*(?P<dst_file>D:\\[^，。\r\n]+?\.txt)\s*。?'
+target_app:
+  process_name: CalculatorApp.exe
+  window_class: ApplicationFrameWindow
+  title_contains: 计算器
+steps:
+  - action: launch_app
+    target: notepad.exe
+    args: "{src_file}"
+    app_process: Notepad.exe
+    window_class: Notepad
+    timeout_ms: 5000
+  - action: read_control
+    select_tab_contains: "{src_name}"
+    anchor:
+      class_name: RichEditD2DPT
+      depth: 8
+    extract_regex: '([0-9]+(?:\.[0-9]+)?(?:\s*[+\-*/×÷]\s*[0-9]+(?:\.[0-9]+)?)+)'
+    save_as: expr
+    timeout_s: 5.0
+    non_empty_wait_s: 2.5
+  - action: launch_app
+    target: 计算器
+    app_process: CalculatorApp.exe
+    window_class: ApplicationFrameWindow
+    title_contains: 计算器
+    timeout_ms: 5000
+  - action: focus_window
+    target_app:
+      process_name: CalculatorApp.exe
+      window_class: ApplicationFrameWindow
+      title_contains: 计算器
+    timeout_s: 3.0
+  - action: calc_enter_expression
+    expression: "{expr}"
+  - action: read_control
+    anchor:
+      automation_id: CalculatorResults
+      depth: 8
+    extract_regex: '(-?[0-9][0-9,\.]*)'
+    save_as: calc_result
+  - action: focus_window
+    target_app:
+      process_name: Notepad.exe
+      window_class: Notepad
+    timeout_s: 3.0
+  - action: send_keys
+    keys: [CTRL, N]
+    wait_anchor:
+      class_name: RichEditD2DPT
+      depth: 8
+  - action: input_chinese
+    text: "算式：{expr}\n计算结果：{calc_result}"
+    strategy: auto
+    clear_existing: true
+    verify: true
+    anchor:
+      class_name: RichEditD2DPT
+      depth: 8
+  - action: save_notepad_file
+    path: "{dst_file}"
+    post_assert:
+      type: file_contains
+      path: "{dst_file}"
+      expected: "{calc_result}"
