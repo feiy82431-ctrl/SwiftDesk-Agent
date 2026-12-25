@@ -50,6 +50,13 @@ def fixture(case):
 def check_result(action, text, root):
     if action == "inventory":
         return all(n in text for n in ("明细.xlsx", "说明.txt", "附件.pdf", "甲.html", "乙.html"))
+    if action == "sales":
+        return text == "共 3 项，合计 19.55 元" and not (root / "汇总.docx").exists()
+    if action == "count":
+        size = sum(p.stat().st_size for p in root.iterdir())
+        return text == f"共 5 份，{size} 字节，html 2、pdf 1、txt 1、xlsx 1"
+    if action == "duplicates":
+        return text == "重复 0 组"
     if action == "compare":
         return all(n in text for n in ("供应商甲", "120", "供应商乙", "88"))
     if action in ("pdf", "bundle") and "共 3 页" not in text:

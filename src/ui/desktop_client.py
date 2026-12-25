@@ -843,6 +843,17 @@ class LocalIPCServer:
             self._server = None
 
 
+def _create_root():
+    """Retry one transient Tcl bootstrap read before registering UI callbacks."""
+    try:
+        return tk.Tk()
+    except tk.TclError as exc:
+        message = str(exc)
+        if not message.startswith(("Can't find a usable init.tcl", "Can't find a usable tk.tcl")):
+            raise
+    return tk.Tk()
+
+
 class SwiftDeskOverlayApp:
     """Original lightweight dark tabbed floating overlay + native Win32 tray + runtime hotkeys."""
 
@@ -885,20 +896,27 @@ class SwiftDeskOverlayApp:
         self._active_modal: tk.Toplevel | None = None
         self._modal_request_id = None
         self._closing = False
+        self._poll_timer = None
         self._drag_offset = (0, 0)
         self._skills_cache: list[dict[str, Any]] = []
         self._history_cache: list[dict[str, Any]] = []
         self._last_hud_refresh_ts: float = 0.0
 
-        self.root = tk.Tk()
-        self.root.withdraw()
-        from src.common.dpi import is_per_monitor_v2
-        if not is_per_monitor_v2(self.root.winfo_id()):
-            self.root.destroy()
-            self.controller.close()
-            raise RuntimeError("窗口 DPI 上下文不是 Per-Monitor v2")
-        self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96)
-        self._build_ui()
+        try:
+            self.root = _create_root()
+            self.root.withdraw()
+            from src.common.dpi import is_per_monitor_v2
+            if not is_per_monitor_v2(self.root.winfo_id()):
+                raise RuntimeError("窗口 DPI 上下文不是 Per-Monitor v2")
+            self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96)
+            self._build_ui()
+        except Exception:
+            try:
+                if hasattr(self, "root"):
+                    self.root.destroy()
+            finally:
+                self.controller.close()
+            raise
 
     def _build_ui(self) -> None:
         r = self.root
@@ -1011,12 +1029,14 @@ class SwiftDeskOverlayApp:
         inp_frame = tk.Frame(t, bg=COLORS["bg"], padx=8, pady=6)
         inp_frame.pack(fill="x")
         self.prompt_entry = tk.Entry(
-            inp_frame, bg=COLORS["surface"], fg=COLORS["text"], insertbackground=COLORS["accent"],
+            inp_frame, width=10, bg=COLORS["surface"], fg=COLORS["text"], insertbackground=COLORS["accent"],
             font=("Microsoft YaHei UI", 10), bd=1, relief="solid",
             highlightthickness=1, highlightbackground=COLORS["border"], highlightcolor=COLORS["accent"],
         )
         self.prompt_entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
         self.prompt_entry.bind("<Return>", lambda _e: self._on_submit())
+
+        self.prompt_entry.bind("<Control-Return>", self._submit_local)
 
         self.run_btn = tk.Button(
             inp_frame, text="执行", command=self._on_submit,
@@ -1030,6 +1050,12 @@ class SwiftDeskOverlayApp:
             bd=0, padx=10, pady=6, cursor="hand2",
         )
         self.voice_btn.pack(side="right", padx=(0, 6))
+        self.local_btn = tk.Button(
+            inp_frame, text="仅本地 Ctrl+Enter", command=self._submit_local,
+            bg=COLORS["surface_alt"], fg=COLORS["text"], font=("Microsoft YaHei UI", 9),
+            bd=0, padx=8, pady=6, cursor="hand2",
+        )
+        self.local_btn.pack(side="right", padx=(0, 6))
         self.root.bind("<KeyRelease-F8>", lambda _e: self._toggle_voice())
         self.root.bind("<Escape>", lambda _e: self._cancel_voice())
         self.root.bind("<Unmap>", lambda e: self._cancel_voice() if e.widget == self.root else None)
@@ -1060,7 +1086,7 @@ class SwiftDeskOverlayApp:
             font=("Microsoft YaHei UI", 8, "bold"), cursor="hand2",
         ).pack(side="left")
 
-        self.progress = tk.StringVar(value="等待指令")
+        self.progress = tk.StringVar(value="输入指令或按 F8 听写，Ctrl+Enter 仅在本机执行")
         tk.Label(t, textvariable=self.progress, bg=COLORS["surface_alt"], fg=COLORS["text"],
                  font=("Microsoft YaHei UI", 9), anchor="w", padx=10, pady=4, width=1).pack(
                      fill="x", padx=8, pady=(3, 0))
@@ -1201,6 +1227,7 @@ class SwiftDeskOverlayApp:
             start = end = entry.index("insert")
         self._voice_draft = (hwnd, original, start, end)
         self.run_btn.configure(state="disabled")
+        self.local_btn.configure(state="disabled")
         self.voice_btn.configure(text="取消", fg=COLORS["warn"])
         self.progress.set("正在准备本地中文听写，请稍候…")
 
@@ -1227,6 +1254,7 @@ class SwiftDeskOverlayApp:
                 return
             ctrl._voice_stop = None
             self.run_btn.configure(state="normal")
+            self.local_btn.configure(state="normal")
             self.voice_btn.configure(text="语音 F8", fg=COLORS["accent"])
             hwnd, original, start, end = self._voice_draft
             self._voice_draft = None
@@ -1256,13 +1284,18 @@ class SwiftDeskOverlayApp:
             else:
                 self.progress.set("此指令将尝试调用云端，请核对内容后再执行")
 
-    def _on_submit(self) -> None:
+    def _submit_local(self, _event=None):
+        self._on_submit(local_only=True)
+        return "break"
+
+    def _on_submit(self, *, local_only=False) -> None:
         if self.controller._voice_stop:
             return
         p = self.prompt_entry.get().strip()
         if not p:
             return
-        res = self.controller.submit_task(prompt=p, mode=self.mode_var.get(), allow_l0=self.l0_var.get())
+        res = self.controller.submit_task(prompt=p, mode=self.mode_var.get(), allow_l0=local_only or self.l0_var.get(),
+                                          local_only=local_only)
         if not res.get("ok"):
             self._append_log(f"[拒绝] {res.get('error')}")
         else:
@@ -1617,7 +1650,7 @@ class SwiftDeskOverlayApp:
                     self.pause_btn.configure(text="暂停")
                     self._append_log(
                         f"[结果] ok={ok} mode={payload.get('executed_mode')} model={payload.get('model_used')} "
-                        f"wall={payload.get('wall_ms')}ms | {payload.get('response', '')[:140]}"
+                        f"wall={payload.get('wall_ms')}ms | {payload.get('response', '')[:360]}"
                     )
                     self._refresh_history_box()
                 elif kind == "approval_modal":
@@ -1693,7 +1726,8 @@ class SwiftDeskOverlayApp:
             self.active_win_var.set(
                 f"当前窗口：{st['active_app'] or '无'} — {(st['active_window'] or '')[:42]} | 耗时：{st['elapsed_ms']/1000.0:.1f}s"
             )
-        self.root.after(16 if visible else 32, self._poll_ui_queue)
+        if not self._closing:
+            self._poll_timer = self.root.after(16 if visible else 32, self._poll_ui_queue)
 
     def _write_runtime_ipc_file(self, port: int) -> None:
         data = {
@@ -1718,6 +1752,9 @@ class SwiftDeskOverlayApp:
         if self._closing:
             return
         self._closing = True
+        if self._poll_timer is not None:
+            self.root.after_cancel(self._poll_timer)
+            self._poll_timer = None
         self._cancel_voice()
         self._remove_runtime_ipc_file()
         if self.ready_file:
@@ -1790,7 +1827,7 @@ class SwiftDeskOverlayApp:
             })
         if not (self.start_hidden and (hk_st["registered"] or (self.tray and self.tray.active))):
             self.root.deiconify()
-        self.root.after(16, self._poll_ui_queue)
+        self._poll_timer = self.root.after(16, self._poll_ui_queue)
         try:
             self.root.mainloop()
         finally:

@@ -119,6 +119,7 @@ def test_draft_never_submits_or_overwrites(monkeypatch, tmp_path, mode):
         ui.voice_btn.invoke()
         stop = ctrl._voice_stop
         assert stop is not None and str(ui.run_btn["state"]) == "disabled"
+        assert str(ui.local_btn["state"]) == "disabled"
         assert ctrl.submit_task("其他任务")["error"] == "voice_input_active"
         ui._on_submit()
         if mode == "cancel":
@@ -141,6 +142,13 @@ def test_draft_never_submits_or_overwrites(monkeypatch, tmp_path, mode):
         assert ui.prompt_entry.get() == {"edited": "原文新", "success": "打开计算器"}.get(mode, "原文")
         assert ctrl._current_task_id is None and not ctrl.history_file.exists()
         assert "打开计算器" not in ui.step_text.get("1.0", "end")
+        assert str(ui.local_btn["state"]) == "normal"
+        if mode == "success":
+            ui.l0_var.set(False)
+            with patch.object(ctrl, "submit_task", return_value={"ok": True}) as submit:
+                ui.local_btn.invoke()
+                submit.assert_called_once_with(prompt="打开计算器", mode=ui.mode_var.get(),
+                                               allow_l0=True, local_only=True)
     finally:
         finished.set()
         ui.shutdown()

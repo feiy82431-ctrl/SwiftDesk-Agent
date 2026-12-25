@@ -27,6 +27,7 @@ ACTIONS = {
     "read_control": "核对控件读数", "send_keys": "执行快捷键", "input_chinese": "输入并验证文本",
     "save_notepad_file": "核对并保存副本", "inventory": "检查文件", "pdf": "核对页数",
     "archive": "分类归档", "report": "生成并回读报告", "verify": "复核源文件",
+    "mkdir": "创建并核对目录", "count": "统计文件", "find": "查找文件", "duplicates": "比对重复内容", "sales": "汇总金额",
     "edge": "读取独立 Edge 页面", "uia_click": "操作控件", "read_file_expr": "读取算式",
 }
 

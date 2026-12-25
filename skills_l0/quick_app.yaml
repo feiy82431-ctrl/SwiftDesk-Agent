@@ -4,7 +4,9 @@ description: 已有唯一窗口时优先切换，否则启动。存在多个匹�
 sample_prompt: 打开计算器
 match:
   patterns:
-    - '(?:请\s*)?(?:帮我\s*)?(?P<verb>打开|启动|切换到|切回|切到|切换至|回到)\s*(?:Windows\s*)?(?:计算器|Calculator)\s*[。！!]?'
+    - '(?:请\s*)?(?:帮我\s*)?(?P<verb>打开|启动|切换到|切回|切到|切换至|回到)\s*(?:Windows\s*)?(?:计算器|Calculator)\s*(?:[，,]?\s*(?:并|然后|再)(?P<layout>最大化|还原))?\s*[。！!]?'
+    - '(?:请\s*)?(?:帮我\s*)?(?P<verb>最大化|最小化|还原)\s*(?:Windows\s*)?(?:计算器|Calculator)\s*[。！!]?'
+    - '(?:请\s*)?(?:帮我\s*)?(?:把|将)?\s*(?:Windows\s*)?(?:计算器|Calculator)\s*(?:窗口)?(?P<verb>最大化|最小化|还原)\s*[。！!]?'
 target_app:
   process_name: CalculatorApp.exe
   window_class: ApplicationFrameWindow

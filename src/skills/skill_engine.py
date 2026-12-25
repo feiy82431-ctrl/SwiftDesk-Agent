@@ -569,7 +569,8 @@ class L0SkillEngine:
             result.first_desktop_action_ms = round((time.perf_counter() - t0) * 1000, 2)
             result.attempted_effects.append({"step": 1, "action": "open_or_focus"})
             try:
-                result.extracted_result = activate(skill["steps"][0]["target"], match.slots["verb"], self.checkpoint)
+                result.extracted_result = activate(skill["steps"][0]["target"], match.slots["verb"],
+                                                   self.checkpoint, match.slots.get("layout"))
                 result.success = True
             except Exception as exc:
                 result.aborted, result.failed_step = True, 1
@@ -591,7 +592,8 @@ class L0SkillEngine:
             if stopped():
                 raise InterruptedError
             hwnd = ctx.get("last_hwnd")
-            if not hwnd or not check_desktop_input_safe(expected_hwnd=hwnd, require_foreground=True).allowed:
+            if not hwnd or not check_desktop_input_safe(
+                    expected_hwnd=hwnd, require_foreground=True, include_title=False).allowed:
                 raise RuntimeError("UNCERTAIN_FOCUS_BLOCKED")
 
         def invoke_once(control, anchor=None):

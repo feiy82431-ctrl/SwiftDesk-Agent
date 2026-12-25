@@ -4,7 +4,9 @@ description: 仅切换到已打开的唯一窗口。存在多个匹配窗口时�
 sample_prompt: 切换到Excel
 match:
   patterns:
-    - '(?:请\s*)?(?:帮我\s*)?(?P<verb>切换到|切回|切到|切换至|回到)\s*(?:Windows\s*)?(?:Excel)\s*[。！!]?'
+    - '(?:请\s*)?(?:帮我\s*)?(?P<verb>切换到|切回|切到|切换至|回到)\s*(?:Windows\s*)?(?:Excel)\s*(?:[，,]?\s*(?:并|然后|再)(?P<layout>最大化|还原))?\s*[。！!]?'
+    - '(?:请\s*)?(?:帮我\s*)?(?P<verb>最大化|最小化|还原)\s*(?:Windows\s*)?(?:Excel)\s*[。！!]?'
+    - '(?:请\s*)?(?:帮我\s*)?(?:把|将)?\s*(?:Windows\s*)?(?:Excel)\s*(?:窗口)?(?P<verb>最大化|最小化|还原)\s*[。！!]?'
 target_app:
   process_name: EXCEL.EXE
   window_class: XLMAIN
