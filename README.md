@@ -1,6 +1,30 @@
-# SwiftDesk Agent · v0.2.0-rc.3
+# SwiftDesk Agent · Windows 11 中文桌面助手
 
-面向简体中文 Windows 11 的桌面助手。按 **Ctrl+Alt+Space** 唤出命令窗，输入任务并查看步骤、目标应用和最近一次调用前的额度。**Ctrl+Alt+Esc** 急停，默认也可用 F12。建议在空白测试桌面先验证快捷键。
+用中文打字或按 **F8** 说一句话，SwiftDesk 就能操作 Windows 应用、核对结果，也能帮你整理办公文件。常用指令可以完全在本机运行，无需模型订阅。
+
+[下载 v0.2.0-rc.3 源码包](https://github.com/feiy82431-ctrl/SwiftDesk-Agent/releases/download/v0.2.0-rc.3/SwiftDesk-Agent-v0.2.0-rc.3.zip) · [查看预发布说明](https://github.com/feiy82431-ctrl/SwiftDesk-Agent/releases/tag/v0.2.0-rc.3) · [测试报告](docs/local_speed.md) · [MIT 许可](LICENSE)
+
+## 一句话核对一批采购资料
+
+> 办公沙盒「采购」统计文件，再核对PDF页数，再汇总Excel金额
+
+这次演示用的是 5 份样例文件。SwiftDesk 找到一份 3 页的 PDF，读取 Excel 中的 3 笔明细，算出合计 **19.55 元**。下方的执行记录展示了每一步和最后的核对结果。
+
+![SwiftDesk 命令执行窗口中，采购资料完成统计、PDF 核页和 Excel 金额汇总](docs/screenshots/office.png)
+
+## 第一次试用，先让它操作计算器
+
+按 **Ctrl+Alt+Space** 唤出窗口，输入“算一下四十三乘以十七加六”，按 **Ctrl+Enter** 仅在本机执行。SwiftDesk 会启动 Windows 计算器，操作按钮，读回并核对显示的 **737**。即使界面选中了云端模型，本次也不会调用它。
+
+![SwiftDesk 操作 Windows 计算器，经启动、确认窗口、计算及读回四步得到 737](docs/screenshots/calculator.png)
+
+## 从任务历史再次执行
+
+在“任务历史与草稿”里选中同一会话中的记录，点“填入选中指令”，可以先修改再提交。图中还演示了查找明细、生成 Word 汇总和分类归档。归档会保留原件。
+
+![任务历史中有五条已完成的本地任务，选中指令后可填回输入框](docs/screenshots/history.png)
+
+**随时停止**　按 **Ctrl+Alt+Esc** 急停，默认也可按 F12。听写只填入草稿，请核对后提交。普通回车在本地技能未匹配时可能使用已配置的云端模型。首次体验建议使用测试文件和空白测试桌面。
 
 ## 快速启动
 
