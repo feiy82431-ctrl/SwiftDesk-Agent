@@ -28,6 +28,9 @@ ACTIONS = {
     "save_notepad_file": "核对并保存副本", "inventory": "检查文件", "pdf": "核对页数",
     "archive": "分类归档", "report": "生成并回读报告", "verify": "复核源文件",
     "mkdir": "创建并核对目录", "count": "统计文件", "find": "查找文件", "duplicates": "比对重复内容", "sales": "汇总金额",
+    "web_load": "加载公开网页", "web_link": "打开目录链接", "web_read": "核对网页正文",
+    "dom_open": "连接隔离 Edge", "dom_select": "设置表单选项",
+    "dom_observe": "读取网页选项", "dom_verify": "逐项核验网页",
     "edge": "读取独立 Edge 页面", "uia_click": "操作控件", "read_file_expr": "读取算式",
 }
 

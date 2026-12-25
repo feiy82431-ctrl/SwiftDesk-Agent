@@ -2,6 +2,11 @@
 
 SwiftDesk Agent 的 MIT 许可适用于本仓库原创代码。依赖按各自条款提供。本次发行仅提供源码、配置模板、安装脚本和汇总资料，不再分发下列软件的安装包、权重、二进制程序或凭据。
 
+## 可选服务与公开网页
+
+- [智谱开放平台](https://docs.bigmodel.cn/)选章功能由用户自行启用，适用平台服务条款和当时的价格。基准脚本可单独测试智谱或 [Groq](https://console.groq.com/docs/overview)。未捆绑任何服务密钥、SDK、模型或使用额度。
+- 网页助手按请求访问 [Python 中文教程](https://docs.python.org/zh-cn/3/tutorial/index.html)和 [Selenium 练习表单](https://www.selenium.dev/selenium/web/web-form.html)。发行包未附带第三方网站的 HTML 快照。
+
 ## 外部运行时
 
 - [Microsoft Hybrid Computer Use](https://github.com/microsoft/Hybrid-Computer-Use) 由使用者自行安装。本仓库实现受控的 [MCP 集成](https://github.com/microsoft/Hybrid-Computer-Use/blob/main/docs/MCP.md)。导入工具比对已测试构建的 SHA-256，摘要不能证明文件来源或签名。请保留组件自带的 LICENSE 与 THIRD_PARTY_NOTICES。

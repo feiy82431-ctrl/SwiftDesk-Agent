@@ -1,6 +1,6 @@
 # SwiftDesk Agent 验收记录
 
-RC2 的 163 项回归、实机操作和模拟听写见[独立记录](docs/voice_speed.md)。下方七项门禁为 RC1 的历史结果。
+RC4 的网页操作、智谱选章和离线回归见[网页助手实测](docs/hybrid_web.md)。RC3 的窗口与办公任务见[本地速度实测](docs/local_speed.md)。RC2 的 163 项回归、实机操作和模拟听写见[独立记录](docs/voice_speed.md)。下方七项门禁为 RC1 的历史结果。
 
 ## v0.2.0-rc.1 验收记录
 

@@ -24,6 +24,7 @@ from src.safety.kill_switch import get_stuck_modifiers
 from src.mcp.swiftdesk_core_mcp import _UIA_EXEC
 from src.host.providers import (Registry, GoogleProvider, MuseProvider, LocalProvider, ModelSession,
                                 ProviderBlocked, safe_to_switch)
+from src.host.zhipu_flash import FlashProvider, MODEL as FLASH_MODEL
 from src.host.agy_session import AgySession, TurnResult, QuotaThresholdExceeded
 from src.host.model_router import (
     COMPLEX_SELF_HEAL_MODEL,
@@ -123,7 +124,9 @@ class SwiftDeskOrchestrator:
 
         self.approval = approval_coordinator or ApprovalCoordinator()
         self._session_factory = session_factory
-        self.providers = Registry(GoogleProvider(engine_profile, ui_runtime_file), MuseProvider(), LocalProvider())
+        self.flash = FlashProvider()
+        self.providers = Registry(GoogleProvider(engine_profile, ui_runtime_file), MuseProvider(), LocalProvider(),
+                                  self.flash)
         self._sessions: dict[str, ModelSession] = {}
 
         # Runtime pause/cancel controls (used by desktop UI)
@@ -288,7 +291,13 @@ class SwiftDeskOrchestrator:
 
 
         eff_mode = "complex" if complex_mode else mode
-        routing = route_model_tier(prompt=prompt, mode=eff_mode, task_id=task_id)
+        public = "网页助手" in prompt
+        if public:
+            routing = RoutingDecision("public_web", "none", reason="bounded_public_web")
+        elif eff_mode == "flash":
+            routing = RoutingDecision("flash", FLASH_MODEL, reason="explicit_read_only_flash")
+        else:
+            routing = route_model_tier(prompt=prompt, mode=eff_mode, task_id=task_id)
         self._emit_step(
             on_step,
             "route",
@@ -329,8 +338,12 @@ class SwiftDeskOrchestrator:
             )
 
         use_l0 = self.enable_l0 if allow_l0 is None else allow_l0
-        if "办公沙盒" in prompt:
-            # No office sandbox command, including malformed input, may reach a cloud provider.
+        if public:
+            if local_only or skill_id or "沙盒" in prompt:
+                return TaskOutcome("blocked", False, "仅本地模式不访问公网，请使用网页沙盒", 0)
+            return self._public_web(prompt, eff_mode, routing, on_step)
+        if "办公沙盒" in prompt or "网页沙盒" in prompt or eff_mode == "flash":
+            # No sandbox command, including malformed input, may reach a cloud provider.
             local_only = True
         l0_res: SkillExecutionResult | None = None
         fallback_chain_executed: list[dict[str, Any]] = []
@@ -383,6 +396,8 @@ class SwiftDeskOrchestrator:
                         )
 
             if local_only or skill_id:
+                if eff_mode == "flash":
+                    return TaskOutcome("l0_miss", False, "智谱仅支持只读选章。示例：网页助手，Python 如何捕获程序报错", 0)
                 return TaskOutcome("l0_miss", False, "未匹配本地技能，未调用模型", 0)
 
             # 4. Build stratified candidate chain (respecting L0 idempotent check before fallback!)
@@ -590,6 +605,60 @@ class SwiftDeskOrchestrator:
                 meta={"keep_awake": dict(keep_awake.record)},
             )
 
+    def _public_web(self, prompt, mode, routing, on_step):
+        from src.skills import browser_dom, public_web
+        used = "none"
+        meta = {}
+
+        def check():
+            if not self._wait_if_paused(on_step) or not browser_dom.safe():
+                raise InterruptedError("网页任务已停止")
+
+        try:
+            check()
+            command, args = public_web.parse(prompt)
+            if command == "question":
+                if mode not in ("auto", "flash"):
+                    raise ProviderBlocked("请选自动分层或智谱，或使用准确章节名。未调用其他模型")
+                self._emit_step(on_step, "classify", "智谱只读选择 Python 教程章节",
+                                tier="flash", model=FLASH_MODEL)
+                provider = self.providers.resolve(FLASH_MODEL)
+                before = provider.calls
+                warmup = None
+                # After idle expiry the owner thread still exists, but its browser has gone.
+                if (provider.health().configured and browser_dom.available_mb() >= 1200
+                        and (self.l0.dom is None or not self.l0.dom.live.is_set())):
+                    if self.l0.dom is None:
+                        self.l0.dom = browser_dom.DomSession()
+                    warmup = self.l0.dom.submit((None, "prepare", None), check, None)
+                    self._emit_step(on_step, "prepare", "正在并行启动隔离 Edge，尚未访问网页")
+                try:
+                    decision = provider.select_chapter(args, check)
+                finally:
+                    if provider.calls != before:
+                        used = FLASH_MODEL
+                    if warmup is not None:
+                        try:
+                            self.l0.dom.wait(warmup)
+                        except InterruptedError:
+                            raise
+                        except Exception:
+                            raise ProviderBlocked("隔离 Edge 启动失败，已停止") from None
+                meta.update(flash_ms=decision.ms, flash_tokens=decision.tokens, cached=decision.cached)
+                if decision.label not in public_web.CHAPTERS:
+                    raise ProviderBlocked("智谱无法确定唯一章节，未访问网页")
+                command, args = "docs", decision.label
+                self._emit_step(on_step, "topic", ("命中缓存" if decision.cached else "智谱建议")
+                                + f" · {args} · {decision.ms} ms · {decision.tokens} tokens")
+            check()
+            with ReversibleKeepAwake():
+                result = browser_dom.execute(prompt, self.l0, public_task=(command, args))
+            check()
+            return TaskOutcome("public_web", result.success, result.extracted_result or result.failure_reason,
+                               0, model_used=used, routing=routing, meta=meta, l0_result=result)
+        except (browser_dom.Denied, ProviderBlocked) as exc:
+            return TaskOutcome("blocked", False, str(exc), 0, model_used=used, routing=routing, meta=meta)
+
     def close(self) -> None:
         for sess in list(self._sessions.values()):
             try:
@@ -597,4 +666,7 @@ class SwiftDeskOrchestrator:
             except Exception:
                 pass
         self._sessions.clear()
+        self.flash.close()
+        if self.l0.dom is not None:
+            self.l0.dom.close()
         self.kill_switch.stop()

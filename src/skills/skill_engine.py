@@ -450,6 +450,7 @@ class L0SkillEngine:
     """Fast local YAML skill router & semantic UIA executor."""
 
     def __init__(self, skills_dir: Path | None = None) -> None:
+        self.dom = None
         self.skills_dir = skills_dir or SKILLS_L0_DIR
         self._skills: list[dict[str, Any]] = []
         self._compiled: list[tuple[dict[str, Any], list[re.Pattern[str]]]] = []
@@ -549,6 +550,9 @@ class L0SkillEngine:
 
     def execute_prompt(self, prompt: str) -> SkillExecutionResult:
         t_overall = time.perf_counter()
+        if "网页沙盒" in prompt:
+            from src.skills.browser_dom import execute
+            return execute(prompt, self)
         if "办公沙盒" in prompt:
             from src.skills.office import execute
             return execute(prompt, self)

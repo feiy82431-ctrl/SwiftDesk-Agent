@@ -2,9 +2,30 @@
 
 用中文打字或按 **F8** 说一句话，SwiftDesk 就能操作 Windows 应用、核对结果，也能帮你整理办公文件。常用指令可以完全在本机运行，无需模型订阅。
 
-[下载 v0.2.0-rc.3 源码包](https://github.com/feiy82431-ctrl/SwiftDesk-Agent/releases/download/v0.2.0-rc.3/SwiftDesk-Agent-v0.2.0-rc.3.zip) · [查看预发布说明](https://github.com/feiy82431-ctrl/SwiftDesk-Agent/releases/tag/v0.2.0-rc.3) · [测试报告](docs/local_speed.md) · [MIT 许可](LICENSE)
+[下载 v0.2.0-rc.4 源码包](https://github.com/feiy82431-ctrl/SwiftDesk-Agent/releases/download/v0.2.0-rc.4/SwiftDesk-Agent-v0.2.0-rc.4.zip) · [查看预发布说明](https://github.com/feiy82431-ctrl/SwiftDesk-Agent/releases/tag/v0.2.0-rc.4) · [RC4 网页实测](docs/hybrid_web.md) · [MIT 许可](LICENSE)
 
-## 一句话核对一批采购资料
+## 一句话连做三项网页操作
+
+> 网页助手，测试表单，勾选默认复选框，再选中默认单选框，再下拉选二
+
+按 **Enter**，SwiftDesk 会在独立的无界面 Edge 中打开 [Selenium 练习页](https://www.selenium.dev/selenium/web/web-form.html)。它先检查三个控件，再逐项设置并核对，最后显示实际更改数。整个过程无需模型密钥，也不会提交表单。下图是 RC4 客户端首次启动 Edge 的实测结果，前台窗口信息已隐藏。
+
+![RC4 在 Selenium 练习页完成复选、单选和下拉选择，回读并验证三项结果](docs/screenshots/web.png)
+
+| 想试的功能 | 操作 |
+| --- | --- |
+| 完全离线 | 点 **网页演示** 填入三个操作，按 **Ctrl+Enter**。在同一页面重复执行，第二次应显示“实际更改 0 项”。 |
+| 核对刚才的公开表单 | 留在同一会话，30 秒内输入 `网页助手，测试表单，核对已选`，按 **Enter**。 |
+| 直接打开教程 | 输入 `网页助手，打开 Python 教程的数据结构`，按 **Enter**。本地代码点击目录链接并核对标题、正文和网址。 |
+| 按问题找章节 | 确认[智谱官方价格](https://docs.bigmodel.cn/cn/guide/start/pricing)后，在 **智谱设置** 输入标准密钥。试试 `网页助手，Python 如何捕获程序报错`。 |
+
+网页助手仅开放 Selenium 练习表单和 Python 中文教程的指定页面。它不会接管个人标签页。智谱轻量仅用于选择教程章节。请只输入公开问题，勿把密钥写入指令栏。详见[混合路由与实测报告](docs/hybrid_web.md)和[自建离线表单](docs/dom_and_free_models.md)。
+
+## 本地办公与桌面操作
+
+以下三张截图来自 RC3，RC4 保留了这些操作。
+
+### 一句话核对一批采购资料
 
 > 办公沙盒「采购」统计文件，再核对PDF页数，再汇总Excel金额
 
@@ -12,13 +33,13 @@
 
 ![SwiftDesk 命令执行窗口中，采购资料完成统计、PDF 核页和 Excel 金额汇总](docs/screenshots/office.png)
 
-## 第一次试用，先让它操作计算器
+### 第一次试用，先让它操作计算器
 
 按 **Ctrl+Alt+Space** 唤出窗口，输入“算一下四十三乘以十七加六”，按 **Ctrl+Enter** 仅在本机执行。SwiftDesk 会启动 Windows 计算器，操作按钮，读回并核对显示的 **737**。即使界面选中了云端模型，本次也不会调用它。
 
 ![SwiftDesk 操作 Windows 计算器，经启动、确认窗口、计算及读回四步得到 737](docs/screenshots/calculator.png)
 
-## 从任务历史再次执行
+### 从任务历史再次执行
 
 在“任务历史与草稿”里选中同一会话中的记录，点“填入选中指令”，可以先修改再提交。图中还演示了查找明细、生成 Word 汇总和分类归档。归档会保留原件。
 
@@ -83,9 +104,10 @@
 ## 模型及安全
 
 - 桌面默认 **Helium**。可手选 Hydrogen、Helium、Neon 或自动分层。命中本地技能时优先本地。Muse 和本地视觉模型仅完成离线适配，不能发起推理。详见 [Muse 评估](docs/muse_evaluation.md)。
-- 云端可选。需要自己的 [Google Antigravity CLI](https://antigravity.google/) 订阅和受支持的 Windows HCU。CLI 预期位于 `%LOCALAPPDATA%\agy\bin\agy.exe`。通过 `.\.venv\Scripts\python.exe -B scripts\login_agy.py` 在项目隔离目录内完成官方登录。
+- **智谱轻量** 为可选功能，使用固定的 `glm-4-flash-250414`。只把指定的中文问题发给智谱，断开、退出或最长 8 小时后结束本地会话。启用后自动切换到自动分层。
+- 通用云端桌面操作可选。需要自己的 [Google Antigravity CLI](https://antigravity.google/) 订阅和受支持的 Windows HCU。CLI 预期位于 `%LOCALAPPDATA%\agy\bin\agy.exe`。通过 `.\.venv\Scripts\python.exe -B scripts\login_agy.py` 在项目隔离目录内完成官方登录。
 - 从有权使用的 HCU 安装中取得 `computer-use.exe`、`computer-use-windows-provider.exe` 和 `computer-use-input-ack.dll`。运行 `.\.venv\Scripts\python.exe -B scripts\import_hcu.py 'D:\Tools\hcu'`，指定上述文件所在目录。脚本核对已测试构建摘要。重启客户端后再提交云端任务。
-- `useG1Credits=false`。云端逐轮核对五小时剩余至少 15%、周剩余至少 20%。可用物理内存低于 500 MiB 会停止任务。高风险审批、锁屏保护、焦点校验和急停保留。暂停在安全检查点生效，人工接管会取消任务并收起悬浮窗。中止后请核对已发生的操作。
+- `useG1Credits=false`。Google 逐轮核对五小时剩余至少 15%、周剩余至少 20%。可用物理内存低于 500 MiB 会停止任务。高风险审批、锁屏保护、焦点校验和急停保留。暂停在安全检查点生效，人工接管会取消任务并收起悬浮窗。中止后请核对已发生的操作。
 - 只在允许模型处理当前任务及桌面信息的环境中使用。云端可能接收控件树、图像和任务内容。避免处理凭据、私人聊天、支付或重要文件。客户端历史仅持久化元数据，本地 CLI 的会话和日志也需妥善保管，勿公开提交。
 
 ## 验收
@@ -99,6 +121,7 @@
 .\.venv\Scripts\python.exe -B scripts\measure_models.py --live --settings-pairs
 ```
 
+- [RC4 网页操作与智谱选章实测](docs/hybrid_web.md)
 - [RC3 本机响应与办公实测](docs/local_speed.md)
 - [RC2 听写与桌面速度实测](docs/voice_speed.md)
 - [RC1 实测记录与未验证项目](VALIDATION.md)

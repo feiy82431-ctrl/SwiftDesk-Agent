@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, simpledialog
 from uuid import uuid4
 from typing import Any
 import psutil
@@ -72,6 +72,7 @@ MODE_LABELS = [
     ("氢 (Hydrogen)", "short_pilot"),
     ("氦 (Helium)", "long_default"),
     ("复杂(Neon)", "complex"),
+    ("智谱轻量", "flash"),
 ]
 
 
@@ -344,6 +345,7 @@ class SwiftDeskRuntimeController:
 
         self_total = (host_rss + ks_rss) / (1024 * 1024)
         hcu_mb = self._hcu_rss_cache_mb
+        dom_mb = getattr(self.orchestrator.l0.dom, "rss_mb", 0.0)
         return {
             "host_private_mb": round(self._host_proc.memory_info().private / 1048576, 1),
             "host_handles": self._host_proc.num_handles(),
@@ -351,7 +353,8 @@ class SwiftDeskRuntimeController:
             "ui_self_rss_mb": round(self_total, 1),
             "hcu_rss_mb": hcu_mb,
             "core_rss_mb": self._core_rss_cache_mb,
-            "total_swiftdesk_rss_mb": round(self_total + hcu_mb + self._core_rss_cache_mb, 1),
+            "dom_rss_mb": dom_mb,
+            "total_swiftdesk_rss_mb": round(self_total + hcu_mb + self._core_rss_cache_mb + dom_mb, 1),
         }
 
     def get_rss_mb(self) -> float:
@@ -376,6 +379,7 @@ class SwiftDeskRuntimeController:
                 "overlay_toggle_ms": self._last_overlay_ms,
                 "hcu_rss_mb": rss["hcu_rss_mb"],
                 "core_rss_mb": rss["core_rss_mb"],
+                "dom_rss_mb": rss["dom_rss_mb"],
                 "total_swiftdesk_rss_mb": rss["total_swiftdesk_rss_mb"],
                 "system_avail_ram_mb": probe.get("avail_ram_mb", 0.0),
                 "state": self._state,
@@ -453,7 +457,7 @@ class SwiftDeskRuntimeController:
                 return {"ok": False, "error": "guard_not_ready"}
             if mode is None:
                 mode = self.selected_mode
-            if not 0 < timeout_s < float("inf") or mode not in ("auto", "short_pilot", "long_default", "complex", "fast"):
+            if not 0 < timeout_s < float("inf") or mode not in ("auto", "short_pilot", "long_default", "complex", "fast", "flash"):
                 return {"ok": False, "error": "invalid_task_options"}
             task_id = "ui_" + uuid4().hex
             self._state = "running"
@@ -515,7 +519,9 @@ class SwiftDeskRuntimeController:
                     "success": bool(outcome.success) if outcome else False,
                     "wall_ms": outcome.wall_ms if outcome else 0.0,
                     "first_dispatch_ms": self._first_dispatch_ms,
-                    "cloud_timing": (outcome.agy_result.timing if outcome and outcome.agy_result else {}),
+                    "cloud_timing": (outcome.agy_result.timing if outcome and outcome.agy_result else
+                                     {k: outcome.meta[k] for k in ("flash_ms", "cached") if k in outcome.meta}
+                                     if outcome else {}),
                     "timing": ([{"action": s["action"], "ms": s["ms"]}
                                 for s in outcome.l0_result.step_logs] if outcome and outcome.l0_result else []),
                     "response": (outcome.response if outcome else "")[:360],
@@ -524,7 +530,8 @@ class SwiftDeskRuntimeController:
                     "tool_call_count": (sum(a["tool_calls"] for a in outcome.fallback_chain_executed)
                                         if outcome and outcome.fallback_chain_executed else 0),
                     "delta_tokens": (sum(a["delta_tokens"] for a in outcome.fallback_chain_executed)
-                                     if outcome and outcome.fallback_chain_executed else 0),
+                                     if outcome and outcome.fallback_chain_executed else
+                                     (outcome.meta.get("flash_tokens") or 0) if outcome else 0),
                     "memory_trim": trim_info,
                     "post_rss": rss_after,
                     "approval": (
@@ -686,6 +693,7 @@ class LocalIPCServer:
                         "pid": st["pid"],
                         "rss_mb": st["rss_mb"],
                         "hcu_rss_mb": st["hcu_rss_mb"],
+                        "dom_rss_mb": st["dom_rss_mb"],
                         "total_swiftdesk_rss_mb": st["total_swiftdesk_rss_mb"],
                         "state": st["state"],
                         "desktop_locked": st["desktop_locked"],
@@ -1009,7 +1017,7 @@ class SwiftDeskOverlayApp:
         mode_bar.pack(fill="x")
         self.controller.selected_mode = DESKTOP_START_MODE
         self.mode_var = tk.StringVar(value=self.controller.selected_mode)
-        self.mode_var.trace_add("write", lambda *_: setattr(self.controller, "selected_mode", self.mode_var.get()))
+        self.mode_var.trace_add("write", self._mode_changed)
         for lbl, val in MODE_LABELS:
             tk.Radiobutton(
                 mode_bar, text=lbl, variable=self.mode_var, value=val,
@@ -1086,7 +1094,17 @@ class SwiftDeskOverlayApp:
             font=("Microsoft YaHei UI", 8, "bold"), cursor="hand2",
         ).pack(side="left")
 
-        self.progress = tk.StringVar(value="输入指令或按 F8 听写，Ctrl+Enter 仅在本机执行")
+        tk.Button(
+            ctrl_bar, text="网页演示", command=self._dom_example,
+            bg=COLORS["surface_alt"], fg=COLORS["accent"], bd=0, padx=10, pady=4,
+            font=("Microsoft YaHei UI", 8), cursor="hand2",
+        ).pack(side="right")
+        tk.Button(
+            ctrl_bar, text="智谱设置", command=self._flash_settings,
+            bg=COLORS["surface_alt"], fg=COLORS["accent"], bd=0, padx=8, pady=4,
+            font=("Microsoft YaHei UI", 8), cursor="hand2",
+        ).pack(side="right", padx=(0, 6))
+        self.progress = tk.StringVar(value="F8 听写 · Ctrl+Enter 仅本地 · 联网试用：网页助手，打开 Python 教程的数据结构")
         tk.Label(t, textvariable=self.progress, bg=COLORS["surface_alt"], fg=COLORS["text"],
                  font=("Microsoft YaHei UI", 9), anchor="w", padx=10, pady=4, width=1).pack(
                      fill="x", padx=8, pady=(3, 0))
@@ -1279,10 +1297,52 @@ class SwiftDeskOverlayApp:
             draft = entry.get().strip()
             if self.l0_var.get() and ctrl.orchestrator.l0.match(draft):
                 self.progress.set("已匹配本地技能，请核对后按回车执行")
-            elif "办公沙盒" in draft:
-                self.progress.set("办公沙盒仅允许本地执行，请核对后按回车")
+            elif "网页助手" in draft:
+                self.progress.set("将访问限定公开网页，智能选章可能使用智谱，请核对后按回车")
+            elif "办公沙盒" in draft or "网页沙盒" in draft:
+                self.progress.set("沙盒仅允许本地执行，请核对后按回车")
             else:
                 self.progress.set("此指令将尝试调用云端，请核对内容后再执行")
+
+    def _mode_changed(self, *_):
+        mode = self.mode_var.get()
+        self.controller.selected_mode = mode
+        if mode == "flash" and hasattr(self, "progress"):
+            self.progress.set("智谱仅选 Python 教程章节 · 先点智谱设置 · 示例：网页助手，Python 如何捕获程序报错")
+
+    def _flash_settings(self):
+        if self.controller._state != "idle" or self.controller._voice_stop:
+            self.progress.set("请等任务或听写结束后再配置")
+            return
+        provider = self.controller.orchestrator.flash
+        if provider.health().configured:
+            if messagebox.askyesno("智谱轻量", f"本次已调用 {provider.calls} 次，报告 {provider.tokens} tokens。"
+                                   "要断开并清除本机内存中的密钥吗？官网密钥不变。", parent=self.root):
+                provider.close()
+                self.progress.set("本机智谱会话已断开")
+            return
+        key = simpledialog.askstring(
+            "智谱轻量 · 仅本次启动",
+            "仅限免费 glm-4-flash-250414。请先在智谱官网确认仍免费。\n"
+            "仅发送“网页助手，Python …”的中文问题，不发网页内容或截图。\n"
+            "请勿在问题中包含私人信息。密钥仅留内存，最多 8 小时、100 次。\n"
+            "输入标准 API Key 并确定即确认免费且允许上述请求。", show="*", parent=self.root)
+        if not key:
+            return
+        try:
+            provider.enable(key.strip(), confirmed_free=True)
+            self.mode_var.set("auto")
+            self.progress.set("已启用自动分层 · 试试：网页助手，Python 如何捕获程序报错")
+        except Exception:
+            self.progress.set("智谱密钥格式不正确，未启用")
+
+    def _dom_example(self):
+        if self.controller._voice_stop or self.prompt_entry.get().strip():
+            self.progress.set("请先结束听写并清空输入框，保留当前草稿")
+            return
+        self.prompt_entry.insert(0, "网页沙盒演示，选择每周，再勾选桌面提醒，再下拉排序选按日期")
+        self.prompt_entry.focus_set()
+        self.progress.set("按 Ctrl+Enter 在隔离 Edge 中执行 · 不操作已有标签页 · 空闲 30 秒重置")
 
     def _submit_local(self, _event=None):
         self._on_submit(local_only=True)
@@ -1641,8 +1701,16 @@ class SwiftDeskOverlayApp:
                 elif kind == "task_done":
                     ok = payload.get("success")
                     note = "已验证" if ok else "未完成"
-                    self.progress.set(f"{note}  ·  {payload.get('wall_ms', 0)/1000:.2f} 秒  ·  "
-                                      f"{payload.get('tool_call_count', 0)} 次模型工具调用")
+                    timing = payload.get("cloud_timing") or {}
+                    if timing.get("cached"):
+                        detail = "智谱选章缓存 · 本次未调用模型"
+                    elif payload.get("model_used") == "glm-4-flash-250414":
+                        detail = f"智谱轻量 · {payload.get('delta_tokens', 0)} tokens"
+                    elif payload.get("executed_mode") == "public_web":
+                        detail = "独立 Edge · 未调用模型"
+                    else:
+                        detail = f"{payload.get('tool_call_count', 0)} 次模型工具调用"
+                    self.progress.set(f"{note}  ·  {payload.get('wall_ms', 0)/1000:.2f} 秒  ·  {detail}")
                     self.status_badge.configure(
                         text="● 就绪 (上次完成)" if ok else "● 就绪 (上次未完成)",
                         fg=COLORS["ok"] if ok else COLORS["warn"],
@@ -1719,9 +1787,10 @@ class SwiftDeskOverlayApp:
             st = self.controller.get_status()
             if st["state"] == "blocked":
                 self.status_badge.configure(text="● 按取消键尝试复位", fg=COLORS["danger"])
-            self.rss_label.configure(text=f"UI:{st['rss_mb']:.1f}MB HCU:{st['hcu_rss_mb']:.1f}MB")
+            web = f" Edge:{st['dom_rss_mb']:.0f}MB" if st["dom_rss_mb"] else ""
+            self.rss_label.configure(text=f"UI:{st['rss_mb']:.1f}MB HCU:{st['hcu_rss_mb']:.1f}MB{web}")
             tier = {"l0_hot": "本地", "short_pilot": "Hydrogen", "long_default": "Helium",
-                    "complex": "Neon"}.get(st["active_tier"], "调度")
+                    "complex": "Neon", "flash": "智谱", "public_web": "网页"}.get(st["active_tier"], "调度")
             self.tier_badge.configure(text=tier if st["state"] != "idle" else "待命")
             self.active_win_var.set(
                 f"当前窗口：{st['active_app'] or '无'} — {(st['active_window'] or '')[:42]} | 耗时：{st['elapsed_ms']/1000.0:.1f}s"
